@@ -163,10 +163,15 @@ async function mergeOne(input: MergeJobInput, checkout: string, step: PendingSte
   return state;
 }
 
-/** Best effort: the merged step's branch, plus the conflicted step's branch when a RESOLVE step (which contains it) merged. */
+/**
+ * Best effort: the merged step's branch, plus every conflicted branch a merged RESOLVE step contains (a RESOLVE of a
+ * RESOLVE, `<step>.resolve-1.resolve-1`, also contains `<step>.resolve-1` and `<step>`).
+ */
 export async function deleteStepBranches(checkout: string, branch: string): Promise<void> {
-  const conflicted = /\.resolve-[0-9]+$/.test(branch) ? branch.replace(/\.resolve-[0-9]+$/, "") : null;
-  for (const name of conflicted === null ? [branch] : [branch, conflicted]) {
-    await deleteRemoteBranch(checkout, name).catch(() => undefined);
+  const names = [branch];
+  for (let name = branch; /\.resolve-[0-9]+$/.test(name);) {
+    name = name.replace(/\.resolve-[0-9]+$/, "");
+    names.push(name);
   }
+  for (const name of names) await deleteRemoteBranch(checkout, name).catch(() => undefined);
 }

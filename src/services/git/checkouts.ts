@@ -113,11 +113,14 @@ export async function resolveCheckout(repository: string, workspaces: readonly s
     }
   }
   const target = cloneFolder(reposDir, repository);
-  if (await isCheckout(target)) return { path: target, url: (await originOf(target)) ?? repository, cloned: true };
-  await mkdir(reposDir, { recursive: true, mode: 0o700 });
-  const cloned = await git(reposDir, ["clone", "--quiet", "--no-checkout", "--", repository, target], { allowFailure: true, timeoutMs: 600_000 });
-  if (cloned.code !== 0) throw new GitError(["clone", repository], cloned.code, cloned.stderr);
-  return { path: target, url: repository, cloned: true };
+  // Concurrent attempts of a new repository must not clone into the same folder, nor use a clone still in progress.
+  return withCheckoutLock(target, async () => {
+    if (await isCheckout(target)) return { path: target, url: (await originOf(target)) ?? repository, cloned: true };
+    await mkdir(reposDir, { recursive: true, mode: 0o700 });
+    const cloned = await git(reposDir, ["clone", "--quiet", "--no-checkout", "--", repository, target], { allowFailure: true, timeoutMs: 600_000 });
+    if (cloned.code !== 0) throw new GitError(["clone", repository], cloned.code, cloned.stderr);
+    return { path: target, url: repository, cloned: true };
+  });
 }
 
 const locks = new Map<string, Promise<void>>();

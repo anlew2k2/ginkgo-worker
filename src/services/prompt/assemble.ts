@@ -20,6 +20,8 @@ export const KNOWN_PLACEHOLDERS = [
   "workspaces",
   "step_branch",
   "start_commit",
+  "resume_head",
+  "resume_note",
   "repository",
   "base_branch",
   "base_commit",
@@ -50,7 +52,10 @@ export function fill(template: string, values: Partial<Record<Placeholder, strin
   });
 }
 
-export type GitMode = { mode: "write"; stepBranch: string; startCommit: string } | { mode: "read"; integrationHead: string } | { mode: "none" };
+export type GitMode =
+  | { mode: "write"; stepBranch: string; startCommit: string; /** Head of the work an earlier attempt kept, if resumed. */ resumedFrom: string | null }
+  | { mode: "read"; integrationHead: string }
+  | { mode: "none" };
 
 export interface PromptWorkspace {
   repository: string;
@@ -120,6 +125,9 @@ async function fragment(dir: string, name: string, values: Partial<Record<Placeh
 /** The full prompt.md text for one attempt. */
 export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_DIR): Promise<string> {
   const values = baseValues(ctx);
+  values.resume_note = "";
+  if (ctx.git.mode === "write" && ctx.git.resumedFrom !== null)
+    values.resume_note = ` ${await fragment(dir, "git/resumed.md", { ...values, resume_head: ctx.git.resumedFrom })}`;
   values.git_rules = await fragment(dir, `git/${ctx.git.mode}.md`, values);
   values.workspace_line = await fragment(dir, ctx.workspace ? "workspace/present.md" : "workspace/absent.md", values);
   if (ctx.stepType === "synthesis") {

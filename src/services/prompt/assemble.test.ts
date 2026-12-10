@@ -59,7 +59,7 @@ describe("prompt assembly", () => {
   it("code-writing plan node with numbered actions", async () => {
     const text = await assemblePrompt(
       context({
-        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START },
+        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START, resumedFrom: null },
         workspace,
         instruction: "Add the login endpoint.",
         actions: [
@@ -69,6 +69,19 @@ describe("prompt assembly", () => {
       }),
     );
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "task-write.md"));
+  });
+
+  it("code-writing step resumed from work an earlier attempt kept", async () => {
+    const text = await assemblePrompt(
+      context({
+        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START, resumedFrom: HEAD },
+        workspace,
+        instruction: "Add the login endpoint.",
+      }),
+    );
+    expect(text).toContain(
+      `starting at commit \`${START}\`. An earlier attempt of this step committed work on this branch before it asked the user, so the branch is at \`${HEAD}\`.`,
+    );
   });
 
   it("synthesis of the last stage with a workspace", async () => {
@@ -97,7 +110,7 @@ describe("prompt assembly", () => {
       context({
         stepType: "resolve",
         stepId: "implement.api.resolve-1",
-        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api.resolve-1", startCommit: HEAD },
+        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api.resolve-1", startCommit: HEAD, resumedFrom: null },
         workspace,
         resolve: { stepId: "implement.api", branch: "ginkgo/run-1/implement.api", head: CONFLICTED },
         instruction: null,

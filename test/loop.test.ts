@@ -150,6 +150,61 @@ ${intake(fx.origin)}
     expect(await readFile(join(home.dir, "worker.pid"), "utf8").catch(() => "gone")).toBe("gone");
   });
 
+  it("keeps work committed before a question, continues from it after the answer, and merges it on DONE", async () => {
+    engine = new FakeEngine(
+      STAGES,
+      task(`steps:
+${intake(fx.origin)}
+  build.plan:
+    - nodes:
+        - {id: code, content: "Write the demo files.", writes_code: true}
+  build.code:
+    - outcome: NEEDS_HUMAN
+      commit: {message: "feat: half", files: {"half.txt": "half\\n"}}
+    - commit: {message: "feat: rest", files: {"rest.txt": "rest\\n"}}`),
+      { slug: "sample", version: "v1.0.0", hash: await sampleHash() },
+    );
+    engine.autoAnswer = true;
+    await runUntilFinished();
+
+    expect(engine.status).toBe("DONE");
+    const code = engine.completions.filter((c) => c.step === "build.code").map((c) => c.body.outcome);
+    expect(code).toEqual(["NEEDS_HUMAN", "DONE"]);
+    expect(engine.completions.find((c) => c.step === "build.code")?.body.git).toBeUndefined();
+    const head = engine.merge?.integrationHead ?? "";
+    sh(fx.seed, ["fetch", "--quiet", "origin"]);
+    expect(sh(fx.seed, ["show", `${head}:half.txt`])).toBe("half");
+    expect(sh(fx.seed, ["show", `${head}:rest.txt`])).toBe("rest");
+    const resumed = engine.completions.filter((c) => c.step === "build.code")[1]?.attempt ?? "";
+    expect(await readFile(join(home.dir, "data", "attempts", resumed, "prompt.md"), "utf8")).toContain("An earlier attempt of this step committed work");
+  });
+
+  it("never merges the commits of a step that returns NO_OP, even work kept before a question", async () => {
+    engine = new FakeEngine(
+      STAGES,
+      task(`steps:
+${intake(fx.origin)}
+  build.plan:
+    - nodes:
+        - {id: code, content: "Write the demo file.", writes_code: true}
+  build.code:
+    - outcome: NEEDS_HUMAN
+      commit: {message: "feat: half", files: {"half.txt": "half\\n"}}
+    - outcome: NO_OP`),
+      { slug: "sample", version: "v1.0.0", hash: await sampleHash() },
+    );
+    engine.autoAnswer = true;
+    await runUntilFinished();
+
+    expect(engine.status).toBe("DONE");
+    const byStep = engine.completions.map((c) => `${c.step ?? "MERGE"}:${c.body.outcome}`);
+    expect(byStep).not.toContain("MERGE:DONE");
+    const noop = engine.completions.find((c) => c.step === "build.code" && c.body.outcome === "NO_OP")?.body;
+    expect(noop?.git?.head_commit).toBe(engine.steps.find((s) => s.key === "build.code")?.start_commit);
+    expect(remoteHead(fx, "feature/demo")).toBe(fx.base);
+    expect(engine.delivered).toBeNull();
+  });
+
   it("turns a merge conflict into a RESOLVE step that merges, then delivers", async () => {
     engine = new FakeEngine(
       STAGES,

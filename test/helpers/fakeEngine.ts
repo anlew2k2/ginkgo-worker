@@ -50,6 +50,7 @@ export class FakeEngine {
   readonly completions: { attempt: string; step: string | null; body: S["Completion"] }[] = [];
   readonly attempts = new Map<string, OpenAttempt>();
   cancelRequested = false;
+  autoAnswer = false;
   private stageIndex = 0;
   private attemptSeq = 0;
   private mergeRunning = false;
@@ -289,7 +290,8 @@ export class FakeEngine {
       return;
     }
     if (body.outcome === "NEEDS_HUMAN") {
-      step.status = "WAITING_FOR_HITL";
+      // autoAnswer plays a user who answers at once: the step runs again (O6).
+      step.status = this.autoAnswer ? "READY" : "WAITING_FOR_HITL";
       return;
     }
     step.status = body.outcome;

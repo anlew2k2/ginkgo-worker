@@ -2,11 +2,15 @@
 // check → record intent (lease-fenced) → push only to create the ref (`--force-with-lease=<branch>:`) →
 // the caller completes with `workspace`. Recovery: a branch already at base_commit with a matching intent of
 // this step counts as created; any other existing branch, or a failed check, is INVALID_OUTPUT.
+// The repository is the agent's choice, so a name Git cannot resolve at all is INVALID_OUTPUT (counted, and the
+// next attempt sees why), not NO_ACCESS: excluding every worker for a typo would leave the run waiting forever.
 import { ApiError, isLeaseLost } from "../client/api.ts";
 import type { Intent, Workspace } from "../client/decode.ts";
 import { AttemptFailure, LeaseLost } from "../domain/failure.ts";
 import type { WorkspaceRequest } from "../domain/result.ts";
 import { retryTransient, type RetryPolicy } from "../lib/retry.ts";
+import { unsafeRepositoryUrl, type ResolvedCheckout } from "../services/git/checkouts.ts";
+import { isMissingLocalRepository } from "../services/git/git.ts";
 import { commitExists, isAncestor, pushBranch, remoteBranch, validIntegrationBranch } from "../services/git/repo.ts";
 import { fetchOrFail, isTransient, openCheckout, type RepoLocation } from "./gitAccess.ts";
 
@@ -51,10 +55,25 @@ async function recordIntent(input: IntegrationInput, workspace: Workspace): Prom
   }
 }
 
+async function openRequested(input: IntegrationInput): Promise<ResolvedCheckout> {
+  const repository = input.request.repository;
+  if (unsafeRepositoryUrl(repository)) throw invalid(`repository ${JSON.stringify(repository)} is not a valid repository URL`);
+  try {
+    return await openCheckout(repository, input.location, input.retry);
+  } catch (error) {
+    if (error instanceof AttemptFailure && error.failureCause === "NO_ACCESS" && isMissingLocalRepository(error.cause)) {
+      throw invalid(
+        `repository ${JSON.stringify(repository)} matches no checkout in the worker's workspaces and is not a remote URL; use the repository's origin URL`,
+      );
+    }
+    throw error;
+  }
+}
+
 /** Create (or recover) the integration branch and return the workspace to send with `complete`. */
 export async function createIntegrationBranch(input: IntegrationInput): Promise<Workspace> {
   const { request } = input;
-  const checkout = await openCheckout(request.repository, input.location, input.retry);
+  const checkout = await openRequested(input);
   if (request.integration_branch === request.base_branch) throw invalid("integration_branch must differ from base_branch");
   if (!(await validIntegrationBranch(checkout.path, request.integration_branch))) {
     throw invalid(`integration_branch ${JSON.stringify(request.integration_branch)} is not a valid branch name outside the ginkgo/ namespace`);

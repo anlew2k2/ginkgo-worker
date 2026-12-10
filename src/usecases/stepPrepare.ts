@@ -84,7 +84,7 @@ export async function prepareWorkdir(
     return {
       workdir: worktree.path,
       worktree,
-      git: { mode: "write", stepBranch: stepBranchName(claim.run.run_id, step.step_id), startCommit: step.start_commit },
+      git: { mode: "write", stepBranch: stepBranchName(claim.run.run_id, step.step_id), startCommit: step.start_commit, resumedFrom: worktree.resumedFrom },
     };
   }
   if (workspace) {

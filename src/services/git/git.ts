@@ -123,8 +123,15 @@ const ACCESS_DENIED = [
   "host key verification failed",
 ] as const;
 
+/** Git's answer for a local path that is not a repository ("repository 'x' does not exist"); remotes say "not found". */
+export function isMissingLocalRepository(error: unknown): boolean {
+  if (!(error instanceof GitError)) return false;
+  const text = error.stderr.toLowerCase();
+  return text.includes("repository") && text.includes("does not exist");
+}
+
 export function isAccessDenied(error: unknown): boolean {
   if (!(error instanceof GitError)) return false;
   const text = error.stderr.toLowerCase();
-  return ACCESS_DENIED.some((s) => text.includes(s)) || (text.includes("repository") && text.includes("does not exist"));
+  return ACCESS_DENIED.some((s) => text.includes(s)) || isMissingLocalRepository(error);
 }

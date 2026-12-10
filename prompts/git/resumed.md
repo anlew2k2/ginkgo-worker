@@ -1,0 +1,1 @@
+An earlier attempt of this step committed work on this branch before it asked the user, so the branch is at `{{resume_head}}`. Review that work and the answers in your inputs, then continue from it. If the answers make some of it unwanted, undo it with new commits (for example `git revert`); do not rewrite those commits. Returning `NO_OP` discards all of it.

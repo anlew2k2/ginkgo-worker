@@ -15,6 +15,8 @@ export async function retryTransient<T>(work: () => Promise<T>, isTransient: (er
       const wait = policy.delaysMs[attempt];
       if (wait === undefined || !isTransient(error) || policy.signal?.aborted) throw error;
       await sleep(withJitter(wait), policy.signal);
+      // An abort during the wait ends the retries; it must not trigger one more try (a push after a cancel).
+      if (policy.signal?.aborted) throw error;
     }
   }
 }

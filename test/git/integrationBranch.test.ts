@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Intent, Workspace } from "../../src/client/decode.ts";
@@ -42,6 +44,19 @@ async function failure(promise: Promise<unknown>): Promise<AttemptFailure> {
 }
 
 describe("integration branch (G1)", () => {
+  it("treats a repository Git cannot resolve as the agent's mistake (INVALID_OUTPUT), not NO_ACCESS", async () => {
+    for (const repository of ["myrepo", join(fx.root, "missing.git")]) {
+      const error = await failure(createIntegrationBranch(input({ request: { repository, base_branch: "main", integration_branch: "feature/login" } })));
+      expect(error.failureCause).toBe("INVALID_OUTPUT");
+      expect(error.detail).toContain("origin URL");
+    }
+    const unsafe = await failure(
+      createIntegrationBranch(input({ request: { repository: "--upload-pack=x", base_branch: "main", integration_branch: "feature/login" } })),
+    );
+    expect(unsafe.failureCause).toBe("INVALID_OUTPUT");
+    expect(intents).toEqual([]);
+  });
+
   it("records the intent, then creates the branch at the base head", async () => {
     const workspace = await createIntegrationBranch(input());
     expect(workspace).toEqual({ repository: fx.origin, base_branch: "main", base_commit: fx.base, integration_branch: "feature/login" });
@@ -113,10 +128,19 @@ describe("integration branch (G1)", () => {
     expect(intents).toEqual([]);
   });
 
-  it("reports NO_ACCESS when the repository cannot be read", async () => {
-    const error = await failure(
-      createIntegrationBranch(input({ request: { repository: join(fx.root, "missing.git"), base_branch: "main", integration_branch: "feature/login" } })),
-    );
-    expect(error.failureCause).toBe("NO_ACCESS");
+  it("reports NO_ACCESS when the remote refuses access", async () => {
+    const remote = createServer((_req, res) => res.writeHead(403).end());
+    await new Promise<void>((resolve) => remote.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = remote.address() as AddressInfo;
+      const error = await failure(
+        createIntegrationBranch(
+          input({ request: { repository: `http://127.0.0.1:${port}/acme/app.git`, base_branch: "main", integration_branch: "feature/login" } }),
+        ),
+      );
+      expect(error.failureCause).toBe("NO_ACCESS");
+    } finally {
+      remote.close();
+    }
   });
 });

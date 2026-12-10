@@ -58,11 +58,16 @@ async function readCached(dir: string, ref: WorkflowRef): Promise<LoadedWorkflow
     throw new Error(`cannot read workflow cache ${dir}`, { cause: error });
   }
   if (marker !== ref.hash) return null;
-  const indexText = await readFile(join(dir, "index.yaml"));
-  const paths = workflowFileSet(decodeIndexText(indexText.toString("utf8")));
+  // A damaged cache (missing or undecodable files, other content, or a folder replaced meanwhile) is ignored and
+  // downloaded again.
   const raw = new Map<string, Uint8Array>();
-  for (const path of paths) raw.set(path, await readFile(join(dir, path)));
-  // A damaged cache is ignored and downloaded again.
+  try {
+    const indexText = await readFile(join(dir, "index.yaml"));
+    const paths = workflowFileSet(decodeIndexText(indexText.toString("utf8")));
+    for (const path of paths) raw.set(path, await readFile(join(dir, path)));
+  } catch {
+    return null;
+  }
   if (workflowHash(raw) !== ref.hash) return null;
   return build(ref, raw);
 }
@@ -110,6 +115,9 @@ export async function loadWorkflow(ref: WorkflowRef, workflowsUrl: string, cache
   for (const path of paths) if (path !== "index.yaml") raw.set(path, await download(fetchImpl, `${base}/${path.split("/").map(encodeURIComponent).join("/")}`));
   const actual = workflowHash(raw);
   if (actual !== ref.hash) throw new WorkflowUnavailable(`workflow ${ref.slug}/${ref.version} hashes to ${actual}, but the run pinned ${ref.hash}`);
-  await store(dir, ref, raw);
-  return build(ref, raw);
+  const loaded = build(ref, raw);
+  // The files are verified in memory; a failed write (for example a concurrent attempt caching the same version)
+  // only means the next attempt downloads them again.
+  await store(dir, ref, raw).catch(() => undefined);
+  return loaded;
 }

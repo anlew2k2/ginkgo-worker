@@ -45,7 +45,10 @@ export class InvalidResult extends Error {
   }
 }
 
-const TRAILING_JSON = /```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\s*$/;
+/** The decision block, matched from its opening fence to the end of the file. */
+const TRAILING_JSON = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\s*$/;
+/** Opening `json` fences at the start of a line (a fence inside a JSON string is never at a line start). */
+const JSON_FENCE = /(?:^|\n)(```json[ \t]*\r?\n)/g;
 const NODE_KEYS = ["id", "content", "depends_on", "writes_code", "actions"] as const;
 const DECISION_KEYS = ["outcome", "nodes", "stage_result", "workspace"] as const;
 const WORKSPACE_KEYS = ["repository", "base_branch", "integration_branch", "base_commit"] as const;
@@ -92,13 +95,22 @@ export function decodeDecision(value: unknown): AgentDecision {
   return decision;
 }
 
+/** The last line-start ```json block when it closes the file; earlier ```json blocks (evidence) are Markdown. */
+function trailingJsonBlock(text: string): { index: number; body: string } | null {
+  let start = -1;
+  for (const fence of text.matchAll(JSON_FENCE)) start = fence.index + fence[0].length - (fence[1]?.length ?? 0);
+  if (start === -1) return null;
+  const body = TRAILING_JSON.exec(text.slice(start))?.[1];
+  return body === undefined ? null : { index: start, body };
+}
+
 /** Split result.md into its Markdown and the decoded trailing JSON decision. */
 export function parseResultMarkdown(text: string): ParsedResult {
-  const match = TRAILING_JSON.exec(text);
-  if (!match || match[1] === undefined) throw new InvalidResult("result.md does not end with a fenced ```json block holding the decision");
+  const match = trailingJsonBlock(text);
+  if (!match) throw new InvalidResult("result.md does not end with a fenced ```json block holding the decision");
   let value: unknown;
   try {
-    value = JSON.parse(match[1]);
+    value = JSON.parse(match.body);
   } catch (error) {
     throw new InvalidResult(`the JSON block at the end of result.md is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, {
       cause: error,

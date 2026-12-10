@@ -8,6 +8,7 @@ import { AttemptFailure } from "../domain/failure.ts";
 import { InvalidResult, parseResultMarkdown, type ParsedResult } from "../domain/result.ts";
 import { actionCatalogue, type WorkflowStage } from "../domain/workflow.ts";
 import { readRegularFileBounded } from "../lib/files.ts";
+import { GitError } from "../services/git/git.ts";
 import { removeWorktree } from "../services/git/repo.ts";
 import { attemptDirs, type AttemptDirs } from "../services/inputs.ts";
 import type { AttemptHandle, JobResult } from "./attempt.ts";
@@ -15,7 +16,7 @@ import type { WorkerContext } from "./context.ts";
 import { createIntegrationBranch } from "./integrationBranch.ts";
 import { runProviders } from "./providerRun.ts";
 import { loadStepWorkflow, prepareWorkdir, writeInputs, writePrompt, type PreparedStep } from "./stepPrepare.ts";
-import { finishCodeStep, stepBranchName, verifyDelivery } from "./stepBranch.ts";
+import { finishCodeStep, preserveCodeStep, stepBranchName, verifyDelivery } from "./stepBranch.ts";
 
 const DEPS_PREFIX = "deps/";
 
@@ -79,6 +80,17 @@ function needsDelivery(step: ClaimStep, decided: Decided, ws: RunWorkspace | nul
   return step.type === "synthesis" && closesStage && step.stage_index === step.stage_count - 1 && ws !== null && ws.integration_head !== ws.base_commit;
 }
 
+/** Keeping NEEDS_HUMAN work is best effort: a Git failure must not lose the question; a lost lease still stops. */
+async function keepWork(ctx: WorkerContext, attemptId: string, preserve: () => Promise<string | null>): Promise<void> {
+  try {
+    const kept = await preserve();
+    if (kept !== null) ctx.log.info("step.work_kept", { attempt_id: attemptId, head: kept });
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+    ctx.log.warn("step.keep_work_failed", { attempt_id: attemptId, error });
+  }
+}
+
 async function finalize(
   ctx: WorkerContext,
   claim: Claim,
@@ -99,17 +111,24 @@ async function finalize(
   const nodes = toNodes(decided);
   if (nodes) result.nodes = nodes;
   if (decided.outcome === "DONE" && decided.stage_result) result.stage_result = decided.stage_result;
-  if (step.writes_code && prepared.worktree && step.start_commit && (decided.outcome === "DONE" || decided.outcome === "NO_OP")) {
-    const head = await finishCodeStep({
+  if (step.writes_code && prepared.worktree && step.start_commit) {
+    const code = {
       checkout: prepared.worktree.checkout,
       worktree: prepared.worktree.path,
       branch: stepBranchName(claim.run.run_id, step.step_id),
       startCommit: step.start_commit,
-      mustContain: step.type === "resolve" ? (step.resolves?.head_commit ?? null) : null,
       heartbeat: () => handle.heartbeatNow(),
       retry,
-    });
-    result.git = { head_commit: head };
+    };
+    if (decided.outcome === "DONE") {
+      result.git = { head_commit: await finishCodeStep({ ...code, mustContain: step.type === "resolve" ? (step.resolves?.head_commit ?? null) : null }) };
+    } else if (decided.outcome === "NO_OP") {
+      // Only DONE merges (G5): commits of a step that turned out unnecessary, including work kept before a
+      // question whose answer dropped it, must not reach the integration branch.
+      result.git = { head_commit: step.start_commit };
+    } else if (decided.outcome === "NEEDS_HUMAN") {
+      await keepWork(ctx, claim.attempt_id, () => preserveCodeStep(code));
+    }
   }
   if (step.type === "synthesis" && decided.outcome === "DONE" && decided.workspace) {
     result.workspace = await createIntegrationBranch({
@@ -134,9 +153,9 @@ async function finalize(
   return result;
 }
 
-/** Where a fallback provider starts: the step branch at start_commit, or the detached integration head. */
+/** Where a fallback provider starts: the step branch at start_commit (or the kept work), or the detached integration head. */
 function resetTarget(prepared: PreparedStep): { commit: string; branch: string | null } | null {
-  if (prepared.git.mode === "write") return { commit: prepared.git.startCommit, branch: prepared.git.stepBranch };
+  if (prepared.git.mode === "write") return { commit: prepared.git.resumedFrom ?? prepared.git.startCommit, branch: prepared.git.stepBranch };
   if (prepared.git.mode === "read") return { commit: prepared.git.integrationHead, branch: null };
   return null;
 }

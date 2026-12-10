@@ -17,6 +17,13 @@ describe("parseResultMarkdown", () => {
     expect(parsed.decision.workspace).toEqual({ repository: "/tmp/o.git", base_branch: "main", integration_branch: "feature/x" });
   });
 
+  it("keeps earlier ```json evidence blocks in the Markdown and decodes only the last block", () => {
+    const evidence = '# Done\n\nThe API answered:\n\n```json\n{"status":200}\n```\n\nAll good.\n\n';
+    const parsed = parseResultMarkdown(evidence + '```json\n{"outcome":"DONE","nodes":[{"id":"a","content":"x\\n```json\\n{}\\n```"}]}\n```\n');
+    expect(parsed.markdown).toBe(evidence.trimEnd() + "\n");
+    expect(parsed.decision.nodes?.[0]?.content).toBe("x\n```json\n{}\n```");
+  });
+
   it.each([
     ["no block", "# Only prose\n", "does not end with a fenced"],
     ["block not last", block('{"outcome":"DONE"}') + "more prose\n", "does not end with a fenced"],
