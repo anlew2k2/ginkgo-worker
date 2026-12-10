@@ -1,0 +1,1 @@
+This is the last stage: `result.md` is what the user receives for the task. Start it with the delivered outcome, how it was verified and where to find it. When the run changed code, Ginkgo itself checks that the integration branch on origin is at the integration head before the stage closes, and reports the delivered branch; do not open pull requests.

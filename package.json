@@ -1,0 +1,42 @@
+{
+  "name": "ginkgo-worker",
+  "version": "0.1.0",
+  "description": "Ginkgo v3 worker: pulls work from ginkgo-server, runs agent CLIs, validates results and does all Git.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "bin": {
+    "ginkgo-worker": "dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "prompts",
+    "contracts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@11.3.0",
+  "scripts": {
+    "start": "node src/cli/main.ts start",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "oxlint --deny-warnings src scripts test",
+    "check:size": "node scripts/check-size.ts",
+    "check:imports": "node scripts/check-imports.ts",
+    "test": "vitest run",
+    "test:providers": "GINKGO_LIVE_PROVIDERS=1 vitest run --config vitest.providers.config.ts",
+    "contract:sync": "node scripts/sync-contract.ts",
+    "contract:types": "pnpm dlx --package=openapi-typescript@7.13.0 --package=typescript@5.9.3 openapi-typescript contracts/server-openapi.yaml -o src/client/generated/openapi.ts",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run check:size && pnpm run check:imports && pnpm run test"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "oxlint": "1.97.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

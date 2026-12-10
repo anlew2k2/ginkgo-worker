@@ -1,0 +1,1 @@
+The run's workspace: repository `{{repository}}`, base branch `{{base_branch}}` at base commit `{{base_commit}}`, integration branch `{{integration_branch}}` at integration head `{{integration_head}}`.
