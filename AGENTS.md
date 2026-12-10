@@ -40,6 +40,10 @@ Unit tests sit next to their module as `<module>.test.ts`; multi-layer tests liv
 - No `any`, no unchecked casts on external data: decode HTTP bodies, YAML, JSON files and agent output at the boundary (`src/lib/decode.ts`, `src/client/decode.ts`). Wrap errors with `{ cause }`.
 - Never log or print the worker token or prompt contents. Provider processes get a scrubbed environment (no `GINKGO_*`, no database variables).
 - Git only through `src/services/git/git.ts`: argument arrays, hooks disabled, no prompts, time bounds. Agents never push; the integration branch is only pushed fast-forward; step branches are pushed with `--force-with-lease` at the value read.
+- Push guard (a mistake guard, not a security boundary): the provider environment sets, through `GIT_CONFIG_COUNT`, `remote.origin.pushurl=ginkgo-agents-must-not-push://disabled` and `push.default=nothing`, so an agent's accidental `git push` fails. Agents still run with the user's credentials. The worker's own Git calls never inherit the provider environment.
+- Only `ginkgo/` step branches are ever deleted on origin; step branches from the server are decoded against that namespace.
+- Untrusted files the agent writes (`result.md`) are read as regular files only, never through a symlink, FIFO or device, and at most 4 MiB.
+- At startup every directory under `data/worktrees/` is a leftover (nothing runs yet): it is unregistered from its checkout and deleted, freeing its step branch.
 - Every provider runs as its own process group, journaled before it executes (gate), stopped with SIGTERM → grace → SIGKILL to the group.
 - Failures that end an attempt are `AttemptFailure(cause, detail)`; a lost lease is `LeaseLost` (abandon, never complete).
 - Tests use a temporary `GINKGO_HOME`, real Git with local bare origins, `GIT_CONFIG_GLOBAL=/dev/null` and an explicit identity (`test/setup.ts`). Never touch the real `~/.ginkgo`.

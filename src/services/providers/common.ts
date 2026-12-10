@@ -18,7 +18,31 @@ export function providerEnv(base: Record<string, string | undefined>, input: Lau
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) if (value !== undefined && !isWithheld(key)) env[key] = value;
   env.TMPDIR = input.scratchDir;
-  return env;
+  return withPushGuard(env);
+}
+
+/** Address an agent's `git push` to origin is redirected to; the scheme does not exist, so the push fails. */
+export const DISABLED_PUSH_URL = "ginkgo-agents-must-not-push://disabled";
+
+/**
+ * Mistake guard, not a security boundary: through GIT_CONFIG_COUNT the agent's Git sees `push.default=nothing` and
+ * an origin push URL that cannot work, so an accidental `git push` fails. The agent still holds the user's
+ * credentials. The worker's own Git calls never get this environment.
+ */
+export function withPushGuard(env: Record<string, string>): Record<string, string> {
+  const existing = Number(env.GIT_CONFIG_COUNT ?? "0");
+  const start = Number.isSafeInteger(existing) && existing >= 0 ? existing : 0;
+  const guards: [string, string][] = [
+    ["remote.origin.pushurl", DISABLED_PUSH_URL],
+    ["push.default", "nothing"],
+  ];
+  const out = { ...env };
+  guards.forEach(([key, value], i) => {
+    out[`GIT_CONFIG_KEY_${start + i}`] = key;
+    out[`GIT_CONFIG_VALUE_${start + i}`] = value;
+  });
+  out.GIT_CONFIG_COUNT = String(start + guards.length);
+  return out;
 }
 
 const VERSION_TOKEN = /\b([0-9]+\.[0-9]+\.[0-9]+)\b/;

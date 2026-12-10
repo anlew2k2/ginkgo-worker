@@ -1,4 +1,4 @@
-// Local data retention (K26): attempt directories and leftover worktrees older than 14 days are deleted at start.
+// Local data retention (K26): attempt directories older than 14 days are deleted at start.
 import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { errnoCode } from "../lib/decode.ts";

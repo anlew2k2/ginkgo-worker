@@ -46,6 +46,8 @@ const VERSION = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const HASH = /^sha256:[0-9a-f]{64}$/;
 const STEP_KEY = /^[a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9.-]{0,127}$/;
 const ACTION_ID = /^[a-z][a-z0-9-]{0,47}$/;
+/** Step branches are always `ginkgo/<run_id>/<step_id>`; the worker never acts on another branch from the server. */
+const ENGINE_BRANCH = /^ginkgo\/[0-9A-Za-z-]+\/[a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9.-]{0,127}$/;
 const INPUT_REF = /^(task|transcript|attempts|plan|stages\/[a-z][a-z0-9-]{0,31}|deps\/[a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9.-]{0,127})$/;
 
 const sha = (v: unknown, p: string): string => asString(v, p, { pattern: COMMIT_SHA });
@@ -79,7 +81,7 @@ export function decodeIntent(value: unknown, path = "intent"): Intent {
 
 function decodePendingStep(value: unknown, path: string): PendingStep {
   const r = asRecord(value, path);
-  return { step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }), branch: asString(r.branch, `${path}.branch`, { min: 1 }), head_commit: sha(r.head_commit, `${path}.head_commit`) };
+  return { step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }), branch: asString(r.branch, `${path}.branch`, { pattern: ENGINE_BRANCH }), head_commit: sha(r.head_commit, `${path}.head_commit`) };
 }
 
 export function decodeMergeState(value: unknown, path = "merge"): MergeState {

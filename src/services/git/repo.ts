@@ -1,6 +1,6 @@
 // Repository operations of the worker (operations.md §Git): remote heads, fetches with explicit refspecs,
 // commit checks, worktrees, pushes with leases, merges in an integration worktree.
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { COMMIT_SHA } from "../../lib/decode.ts";
 import { withCheckoutLock } from "./checkouts.ts";
@@ -72,10 +72,14 @@ export async function mergedTree(repo: string, ours: string, theirs: string): Pr
   return result.stdout.split("\n")[0]?.trim() || null;
 }
 
-/** A branch name the worker may create: valid for Git, not an option, not under the engine namespace. */
+/**
+ * A branch name the worker may create: valid for Git as `refs/heads/<branch>`, not an option, not under the
+ * engine namespace, and no `@` shorthand (`--branch` would expand `@{-1}` to the checkout's previous branch).
+ */
 export async function validIntegrationBranch(repo: string, branch: string): Promise<boolean> {
   if (branch.startsWith("-") || branch.startsWith("ginkgo/") || branch === "ginkgo") return false;
-  return (await git(repo, ["check-ref-format", "--branch", branch], { allowFailure: true })).code === 0;
+  if (branch === "@" || branch.includes("@{")) return false;
+  return (await git(repo, ["check-ref-format", `refs/heads/${branch}`], { allowFailure: true })).code === 0;
 }
 
 /** How a push may move the remote ref: fast-forward only, or only while it still points at `expect` (null: absent). */
@@ -94,8 +98,14 @@ export async function pushBranch(checkout: string, sha: string, branch: string, 
   throw new GitError(args, result.code, `${result.stderr}\n${result.stdout}`.trim());
 }
 
-/** Best-effort deletion of a remote branch and its remote-tracking ref. */
+/** Only engine step branches are ever deleted on origin. */
+export function isEngineBranch(branch: string): boolean {
+  return /^ginkgo\/[^\s]+$/.test(branch) && !branch.includes("..") && !branch.includes("@{");
+}
+
+/** Deletion of an engine step branch on origin and its remote-tracking ref; refuses any other branch. */
 export async function deleteRemoteBranch(checkout: string, branch: string): Promise<void> {
+  if (!isEngineBranch(branch)) throw new Error(`refusing to delete ${JSON.stringify(branch)}: only ginkgo/ step branches are deleted`);
   await withCheckoutLock(checkout, async () => {
     await git(checkout, ["push", "--quiet", "origin", `:refs/heads/${branch}`], { allowFailure: true });
     await git(checkout, ["update-ref", "-d", `refs/remotes/origin/${branch}`], { allowFailure: true });
@@ -140,10 +150,18 @@ export async function removeWorktree(checkout: string, path: string): Promise<vo
   await withCheckoutLock(checkout, () => removeWorktreeUnlocked(checkout, path));
 }
 
-/** A fresh worktree at `commit`: on local branch `branch` reset to it, or detached. */
+/**
+ * A fresh worktree at `commit`: on local branch `branch` reset to it, or detached. An engine branch still
+ * registered in another worktree (an earlier attempt that crashed or failed to clean up) is released first,
+ * otherwise `worktree add -B` refuses it.
+ */
 export async function addWorktree(checkout: string, path: string, commit: string, branch: string | null): Promise<void> {
   await withCheckoutLock(checkout, async () => {
     await removeWorktreeUnlocked(checkout, path);
+    if (branch !== null && isEngineBranch(branch)) {
+      const [main, ...linked] = await listWorktrees(checkout);
+      for (const stale of linked.filter((w) => w.branch === `refs/heads/${branch}` && w.path !== main?.path)) await removeWorktreeUnlocked(checkout, stale.path);
+    }
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await git(checkout, ["worktree", "add", "--quiet", ...(branch ? ["-B", branch] : ["--detach"]), path, commit]);
   });
@@ -154,11 +172,24 @@ export async function isClean(worktree: string): Promise<boolean> {
   return (await gitOut(worktree, ["status", "--porcelain", "--untracked-files=all"])) === "";
 }
 
-/** Discard everything in an engine worktree and return it to `commit` (before a fallback provider runs). */
-export async function resetWorktree(worktree: string, commit: string): Promise<void> {
+/**
+ * Discard everything in an engine worktree and put it back on `branch` at `commit` (detached when null), before
+ * a fallback provider runs. `checkout -B` instead of `reset --hard`: an agent that switched to another branch
+ * must not get that branch moved.
+ */
+export async function resetWorktree(worktree: string, commit: string, branch: string | null): Promise<void> {
   await git(worktree, ["merge", "--abort"], { allowFailure: true });
-  await git(worktree, ["reset", "--quiet", "--hard", commit]);
-  await git(worktree, ["clean", "-fdq"]);
+  await git(worktree, ["checkout", "--quiet", "--force", ...(branch === null ? ["--detach", commit] : ["-B", branch, commit])]);
+  await git(worktree, ["clean", "-ffdq"]);
+}
+
+/** The checkout a linked worktree belongs to, read from its `.git` file; null when it is not one. */
+export async function worktreeCheckout(path: string): Promise<string | null> {
+  const text = await readFile(join(path, ".git"), "utf8").catch(() => null);
+  const gitdir = text === null ? null : /^gitdir: (.+)$/m.exec(text)?.[1]?.trim();
+  if (!gitdir) return null;
+  const at = gitdir.lastIndexOf("/.git/worktrees/");
+  return at > 0 ? gitdir.slice(0, at) : null;
 }
 
 export function mergeMessage(stepId: string): string {

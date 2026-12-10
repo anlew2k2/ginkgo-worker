@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isSafeRelativePath } from "../../domain/workflow.ts";
 import { asBool, asNullableString, asOneOf, asRecord, asString } from "../../lib/decode.ts";
 import { attemptSeq, entryFor, parseFixtureScript, type FixtureEntry } from "./script.ts";
 
@@ -65,6 +66,7 @@ function resolveConflict(info: StepInfo): void {
 
 async function commitFiles(info: StepInfo, commit: NonNullable<FixtureEntry["commit"]>): Promise<void> {
   for (const [path, content] of Object.entries(commit.files)) {
+    if (!isSafeRelativePath(path)) throw new Error(`fixture commit path ${JSON.stringify(path)} leaves the worktree`);
     await mkdir(dirname(join(info.workdir, path)), { recursive: true });
     await writeFile(join(info.workdir, path), content);
   }

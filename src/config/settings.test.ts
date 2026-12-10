@@ -66,3 +66,17 @@ describe("settings", () => {
     expect(resolvePaths({}).home).toBe(join(homedir(), ".ginkgo"));
   });
 });
+
+describe("settings errors (review 7)", () => {
+  it("reports a YAML syntax error by position only, never echoing the token", async () => {
+    const path = join(dir, "settings.yaml");
+    await writeFile(path, 'server: {url: "http://x"}\nworker: {token: gk_w_leaky-secret-1, name: [unclosed\n', { mode: 0o600 });
+    await chmod(path, 0o600);
+    const error = await loadSettings(path).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toMatch(/not valid YAML \(line \d+, column \d+\)/);
+    const chain: string[] = [];
+    for (let e: unknown = error; e instanceof Error; e = e.cause) chain.push(`${e.message} ${e.stack ?? ""}`);
+    expect(chain.join("\n")).not.toContain("gk_w_leaky-secret-1");
+  });
+});

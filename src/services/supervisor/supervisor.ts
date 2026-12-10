@@ -100,11 +100,14 @@ export async function runSupervised(spec: SupervisedSpec, options: SupervisorOpt
   }
 
   await writeEntry(options.journalDir, { key: spec.key, label: spec.label, group: identity, started_at: new Date().toISOString() });
+  let capture: Capture | null = null;
   try {
     child.stdin?.end("go\n");
-    return await supervise(child, identity.pgid, exited, closed, spec, options, startedAt, { stdout, stderr });
+    capture = await supervise(child, identity.pgid, exited, closed, spec, options, startedAt, { stdout, stderr });
+    return capture;
   } finally {
-    await removeEntry(options.journalDir, spec.key);
+    // A group whose exit is not confirmed keeps its journal entry, so the next start tries to stop it again.
+    if (capture?.groupExit !== "UNCONFIRMED") await removeEntry(options.journalDir, spec.key);
   }
 }
 
@@ -122,7 +125,8 @@ async function supervise(
   void exited.then((exit) => {
     leaderExit = exit;
   });
-  let stopped: StopCause | null = null;
+  // The signal may have aborted during the awaits before this point, when no listener was attached yet.
+  let stopped: StopCause | null = options.signal?.aborted ? "aborted" : null;
   const onAbort = () => {
     stopped ??= "aborted";
   };
@@ -136,6 +140,7 @@ async function supervise(
         if (groupAlive(pgid)) groupExit = await stopGroup(pgid, { graceMs: options.graceMs });
         break;
       }
+      if (stopped === null && options.signal?.aborted) stopped = "aborted";
       if (stopped === null && Date.now() >= deadline) stopped = "timeout";
       if (stopped !== null) {
         groupExit = await stopGroup(pgid, { graceMs: options.graceMs });

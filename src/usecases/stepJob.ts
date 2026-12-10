@@ -6,7 +6,7 @@ import { decide, type Decided } from "../domain/decide.ts";
 import { AttemptFailure } from "../domain/failure.ts";
 import { InvalidResult, parseResultMarkdown, type ParsedResult } from "../domain/result.ts";
 import { actionCatalogue, type WorkflowStage } from "../domain/workflow.ts";
-import { readIfExists } from "../lib/files.ts";
+import { readRegularFileBounded } from "../lib/files.ts";
 import { removeWorktree } from "../services/git/repo.ts";
 import { attemptDirs, type AttemptDirs } from "../services/inputs.ts";
 import type { AttemptHandle, JobResult } from "./attempt.ts";
@@ -42,11 +42,16 @@ function decideResult(parsed: ParsedResult, claim: Claim, step: ClaimStep, prepa
   }
 }
 
-async function readResult(dirs: AttemptDirs): Promise<ParsedResult> {
-  const text = await readIfExists(dirs.result);
-  if (text === null) throw new AttemptFailure("INVALID_OUTPUT", `the agent wrote no result.md (expected at ${dirs.result})`);
+/** result.md is read like any untrusted file: a regular file of at most 4 MiB (X5), never a link, FIFO or device. */
+export const MAX_RESULT_BYTES = 4 * 1024 * 1024;
+
+export async function readResult(dirs: Pick<AttemptDirs, "result">): Promise<ParsedResult> {
+  const read = await readRegularFileBounded(dirs.result, MAX_RESULT_BYTES);
+  if (read.kind === "missing") throw new AttemptFailure("INVALID_OUTPUT", `the agent wrote no result.md (expected at ${dirs.result})`);
+  if (read.kind === "not-regular") throw new AttemptFailure("INVALID_OUTPUT", "result.md must be a regular file, not a symlink, FIFO or device");
+  if (read.kind === "too-large") throw new AttemptFailure("INVALID_OUTPUT", `result.md is larger than 4 MiB (${read.bytes} bytes or more); keep it short (aim under 64 KiB) and point to commits, branches or links`);
   try {
-    return parseResultMarkdown(text);
+    return parseResultMarkdown(read.text);
   } catch (error) {
     if (error instanceof InvalidResult) throw new AttemptFailure("INVALID_OUTPUT", error.reason, { cause: error });
     throw error;
@@ -102,6 +107,13 @@ async function finalize(ctx: WorkerContext, claim: Claim, step: ClaimStep, prepa
   return result;
 }
 
+/** Where a fallback provider starts: the step branch at start_commit, or the detached integration head. */
+function resetTarget(prepared: PreparedStep): { commit: string; branch: string | null } | null {
+  if (prepared.git.mode === "write") return { commit: prepared.git.startCommit, branch: prepared.git.stepBranch };
+  if (prepared.git.mode === "read") return { commit: prepared.git.integrationHead, branch: null };
+  return null;
+}
+
 export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: AttemptHandle): Promise<JobResult> {
   const step = claim.step;
   if (!step) throw new AttemptFailure("HARNESS", "a STEP claim without a step");
@@ -128,7 +140,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       resultPath: dirs.result,
       deadline,
       signal: handle.signal,
-      resetTo: step.writes_code ? step.start_commit : null,
+      resetTo: resetTarget(prepared),
     });
     const parsed = await readResult(dirs);
     return await finalize(ctx, claim, step, prepared, parsed, run.usage, handle);

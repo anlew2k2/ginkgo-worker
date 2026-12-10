@@ -17,8 +17,8 @@ export interface ProviderRunInput {
   resultPath: string;
   deadline: number;
   signal: AbortSignal;
-  /** Code-writing steps: reset the worktree to this commit before a fallback provider runs. */
-  resetTo: string | null;
+  /** Worktree steps: put the worktree back here before a fallback provider runs (branch null: detached). */
+  resetTo: { commit: string; branch: string | null } | null;
 }
 
 export interface ProviderRun {
@@ -32,7 +32,7 @@ export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" 
   for (const [index, provider] of input.providers.entries()) {
     if (index > 0) {
       await rm(input.resultPath, { force: true });
-      if (input.resetTo) await resetWorktree(input.launch.workdir, input.resetTo);
+      if (input.resetTo) await resetWorktree(input.launch.workdir, input.resetTo.commit, input.resetTo.branch);
     }
     const remaining = input.deadline - Date.now();
     if (remaining <= 0) throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);

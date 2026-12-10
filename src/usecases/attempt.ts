@@ -7,7 +7,8 @@ import type { Claim, Completion } from "../client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost } from "../domain/failure.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { recordLease, releaseLease } from "../services/leases.ts";
-import type { WorkerContext } from "./context.ts";
+import type { Logger } from "../lib/log.ts";
+import type { ServerApi, Timings, WorkerContext } from "./context.ts";
 import { runMergeAttempt } from "./mergeAttempt.ts";
 import { runStepJob } from "./stepJob.ts";
 
@@ -30,7 +31,13 @@ export interface AttemptHandle {
 /** The parts of a Completion a job decides; `workflow_version` is added here. */
 export type JobResult = Omit<Completion, "workflow_version">;
 
-function startHeartbeat(ctx: WorkerContext, attemptId: string, controller: AbortController): { stop(): void; now(): Promise<void> } {
+export interface Heartbeat {
+  stop(): void;
+  /** A confirmed heartbeat right now (G5: before a push); throws on any failure. */
+  now(): Promise<void>;
+}
+
+export function startHeartbeat(ctx: { api: Pick<ServerApi, "heartbeat">; timings: Timings; log: Logger }, attemptId: string, controller: AbortController): Heartbeat {
   let lastOk = Date.now();
   const beat = async (): Promise<void> => {
     try {
@@ -50,14 +57,32 @@ function startHeartbeat(ctx: WorkerContext, attemptId: string, controller: Abort
   return {
     stop: () => clearInterval(timer),
     async now() {
-      await beat();
       if (controller.signal.aborted) throw controller.signal.reason;
+      let result;
+      try {
+        result = await retryTransient(() => ctx.api.heartbeat(attemptId), (e) => e instanceof TransportError, { delaysMs: ctx.timings.retryDelaysMs, signal: controller.signal });
+      } catch (error) {
+        if (isLeaseLost(error)) {
+          const lost = new LeaseLost({ cause: error });
+          controller.abort(lost);
+          throw lost;
+        }
+        throw new AttemptFailure("HARNESS", `the lease could not be confirmed before pushing: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
+      lastOk = Date.now();
+      if (result.cancel_requested) {
+        const cancel = new CancelRequested();
+        controller.abort(cancel);
+        throw cancel;
+      }
     },
   };
 }
 
-function completionForError(error: unknown, signal: AbortSignal): JobResult | null {
-  const reason: unknown = error instanceof AttemptFailure ? error : signal.aborted ? signal.reason : error;
+/** The completion for a job that threw. A stop request (cancel, shutdown, lost lease) wins over the error it caused. */
+export function completionForError(error: unknown, signal: AbortSignal): JobResult | null {
+  const stop = signal.aborted && (signal.reason instanceof CancelRequested || signal.reason instanceof ShutdownRequested || signal.reason instanceof LeaseLost);
+  const reason: unknown = stop ? signal.reason : error;
   if (reason instanceof LeaseLost || isLeaseLost(reason)) return null;
   if (reason instanceof CancelRequested) return { outcome: "CANCELLED", result_md: "" };
   if (reason instanceof ShutdownRequested) return { outcome: "FAILED", failure: { cause: "HARNESS", detail: "the worker was stopped while the attempt ran" }, result_md: "" };

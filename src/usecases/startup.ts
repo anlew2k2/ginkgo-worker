@@ -1,7 +1,8 @@
 // Starting the worker (W5, G8, K26, W6): checks in order (settings → at least one usable provider → GET /meta
 // with the same major API version), then cleanup of what a previous worker process left (provider groups in
 // the journal, attempts still leased), data retention, and SIGHUP reloads of the reloadable keys.
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { WorkerApi } from "../client/api.ts";
 import { compareApiVersion } from "../client/version.ts";
 import type { Paths } from "../config/paths.ts";
@@ -9,6 +10,7 @@ import { changedRestartKeys, fingerprint, loadSettings, type Fingerprint, type P
 import { asRecord, asString, errnoCode } from "../lib/decode.ts";
 import { readIfExists, writeAtomic } from "../lib/files.ts";
 import type { Logger } from "../lib/log.ts";
+import { removeWorktree, worktreeCheckout } from "../services/git/repo.ts";
 import { listLeases, releaseLease } from "../services/leases.ts";
 import { probeProviders } from "../services/providers/registry.ts";
 import type { ProviderAdapter } from "../services/providers/types.ts";
@@ -101,10 +103,31 @@ export async function startupCleanup(paths: Paths, api: Pick<ServerApi, "complet
     }
     await releaseLease(paths.leases, lease.attempt_id);
   }
-  for (const dir of [paths.attempts, paths.worktrees]) {
-    const removed = await pruneOlderThan(dir, RETENTION_MS);
-    if (removed.length > 0) log.info("startup.retention", { dir, removed: removed.length });
+  const worktrees = await removeLeftoverWorktrees(paths.worktrees);
+  if (worktrees > 0) log.info("startup.worktrees_removed", { count: worktrees });
+  const removed = await pruneOlderThan(paths.attempts, RETENTION_MS);
+  if (removed.length > 0) log.info("startup.retention", { dir: paths.attempts, removed: removed.length });
+}
+
+/**
+ * Nothing runs yet at startup (the pid file excludes a second worker), so every engine worktree is a leftover of
+ * a crashed or interrupted attempt: unregister it from its checkout (freeing its `ginkgo/...` branch), delete it.
+ */
+export async function removeLeftoverWorktrees(dir: string): Promise<number> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return 0;
+    throw new Error(`cannot read ${dir}`, { cause: error });
   }
+  for (const name of names) {
+    const path = join(dir, name);
+    const checkout = await worktreeCheckout(path);
+    if (checkout !== null) await removeWorktree(checkout, path).catch(() => undefined);
+    await rm(path, { recursive: true, force: true });
+  }
+  return names.length;
 }
 
 export async function writeFingerprint(paths: Paths, settings: Settings): Promise<void> {

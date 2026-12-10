@@ -19,7 +19,16 @@ describe("provider adapters", () => {
     expect(spec.args.slice(0, 2)).toEqual(["-p", "Read and follow the Ginkgo instructions in /a/prompt.md. Write result.md exactly as they require."]);
     expect(spec.args).toEqual(expect.arrayContaining(["--output-format", "json", "--add-dir", "/a", "/ws"]));
     expect(spec.cwd).toBe("/w");
-    expect(spec.env).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/a/scratch" });
+    expect(spec.env).toEqual({
+      PATH: "/bin",
+      HOME: "/h",
+      TMPDIR: "/a/scratch",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "remote.origin.pushurl",
+      GIT_CONFIG_VALUE_0: "ginkgo-agents-must-not-push://disabled",
+      GIT_CONFIG_KEY_1: "push.default",
+      GIT_CONFIG_VALUE_1: "nothing",
+    });
     const envelope = JSON.stringify({ is_error: false, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 }, modelUsage: { "claude-x": {} } });
     expect(claude.parse(capture({ stdout: envelope }))).toEqual({ kind: "ok", usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 } });
     expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 401" }) }))).toMatchObject({ kind: "error" });

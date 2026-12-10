@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { parse } from "yaml";
+import { parse, YAMLError } from "yaml";
 import { asArray, asInt, asOneOf, asRecord, asString, DecodeError, onlyKeys } from "../lib/decode.ts";
 import { expandHome } from "./paths.ts";
 
@@ -56,6 +56,11 @@ export function decodeSettings(value: unknown): Settings {
   };
 }
 
+function yamlPosition(error: unknown): string {
+  const pos = error instanceof YAMLError ? error.linePos?.[0] : undefined;
+  return pos ? ` (line ${pos.line}, column ${pos.col})` : "";
+}
+
 /** Read and validate settings.yaml; refuses a file whose mode is not 0600. Never includes the token in errors. */
 export async function loadSettings(path: string): Promise<Settings> {
   let mode: number;
@@ -66,10 +71,14 @@ export async function loadSettings(path: string): Promise<Settings> {
   }
   if (mode !== 0o600) throw new SettingsError(`${path} must have mode 0600 (it holds the worker token), but has ${mode.toString(8).padStart(4, "0")}; run: chmod 600 ${path}`);
   let value: unknown;
+  const text = await readFile(path, "utf8").catch((error: unknown) => {
+    throw new SettingsError(`cannot read ${path}`, { cause: error });
+  });
   try {
-    value = parse(await readFile(path, "utf8"));
+    value = parse(text);
   } catch (error) {
-    throw new SettingsError(`${path} is not valid YAML`, { cause: error });
+    // The parser's message quotes the offending source line, which may hold the token: keep only the position.
+    throw new SettingsError(`${path} is not valid YAML${yamlPosition(error)}`);
   }
   try {
     return decodeSettings(value);
