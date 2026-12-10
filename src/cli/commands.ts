@@ -1,0 +1,105 @@
+// The three commands (W3, W6): `start`, `path`, `apply`.
+import type { Paths } from "../config/paths.ts";
+import { changedRestartKeys, fingerprint, loadSettings } from "../config/settings.ts";
+import type { Logger } from "../lib/log.ts";
+import { createAdapter } from "../services/providers/registry.ts";
+import { DEFAULT_TIMINGS, type LiveConfig, type Timings, type WorkerContext } from "../usecases/context.ts";
+import { pullLoop } from "../usecases/pullLoop.ts";
+import { claimPidFile, readFingerprint, readPid, releasePidFile, reloadLive, startupChecks, startupCleanup, writeFingerprint, type StartupDeps } from "../usecases/startup.ts";
+
+export interface CommandEnv {
+  paths: Paths;
+  log: Logger;
+  out: (line: string) => void;
+  env: Record<string, string | undefined>;
+  workerVersion: string;
+  timings?: Timings;
+  fetch?: typeof fetch;
+  /** Process signals; tests pass their own emitter. */
+  signals?: NodeJS.EventEmitter;
+}
+
+export function pathCommand(env: CommandEnv): number {
+  env.out(env.paths.settings);
+  return 0;
+}
+
+/** Validate settings.yaml and signal the running worker; restart-only changes are refused by name. */
+export async function applyCommand(env: CommandEnv): Promise<number> {
+  let settings;
+  try {
+    settings = await loadSettings(env.paths.settings);
+  } catch (error) {
+    env.out(`invalid settings: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  const pid = await readPid(env.paths.pid);
+  if (pid === null) {
+    env.out(`no running worker (${env.paths.pid} not found)`);
+    return 1;
+  }
+  const running = await readFingerprint(env.paths.fingerprint).catch(() => null);
+  if (running && running.pid === pid) {
+    const changed = changedRestartKeys(running.fingerprint, fingerprint(settings));
+    if (changed.length > 0) {
+      env.out(`refused: ${changed.join(", ")} cannot change while the worker runs; restart it with \`ginkgo-worker start\``);
+      return 1;
+    }
+  }
+  try {
+    process.kill(pid, "SIGHUP");
+  } catch (error) {
+    env.out(`cannot signal worker pid ${pid}: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  env.out(`settings applied: sent SIGHUP to worker pid ${pid}`);
+  return 0;
+}
+
+/** Startup checks, cleanup, then the pull loop until SIGINT or SIGTERM. */
+export async function startCommand(env: CommandEnv): Promise<number> {
+  const timings = env.timings ?? DEFAULT_TIMINGS;
+  const signals = env.signals ?? process;
+  const deps: StartupDeps = { paths: env.paths, log: env.log, workerVersion: env.workerVersion, makeAdapter: (name) => createAdapter(name, env.env), ...(env.fetch ? { fetch: env.fetch } : {}) };
+  let started;
+  try {
+    started = await startupChecks(deps);
+    await claimPidFile(env.paths.pid);
+  } catch (error) {
+    env.out(`ginkgo-worker cannot start: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  let live: LiveConfig = started.live;
+  const shutdown = new AbortController();
+  const onStop = (signal: string) => {
+    env.log.info("worker.stopping", { signal });
+    shutdown.abort();
+  };
+  const onTerm = () => onStop("SIGTERM");
+  const onInt = () => onStop("SIGINT");
+  const onHup = () => {
+    reloadLive(live, deps).then(
+      (next) => {
+        live = next;
+        env.log.info("settings.reloaded", { concurrencies: next.settings.worker.concurrencies, providers: next.providers.map((p) => p.name), mode: next.settings.worker.mode });
+      },
+      (error: unknown) => env.log.error("settings.reload_refused", { error }),
+    );
+  };
+  signals.on("SIGTERM", onTerm);
+  signals.on("SIGINT", onInt);
+  signals.on("SIGHUP", onHup);
+  try {
+    await writeFingerprint(env.paths, live.settings);
+    const ctx: WorkerContext = { api: started.api, paths: env.paths, live: () => live, workflowsUrl: started.workflowsUrl, timings, log: env.log, ...(env.fetch ? { fetchWorkflow: env.fetch } : {}) };
+    await startupCleanup(env.paths, started.api, env.log, timings);
+    env.log.info("worker.started", { name: live.settings.worker.name, pid: process.pid, providers: live.providers.map((p) => p.name), concurrencies: live.settings.worker.concurrencies, mode: live.settings.worker.mode });
+    await pullLoop(ctx, shutdown.signal);
+    return 0;
+  } finally {
+    signals.off("SIGTERM", onTerm);
+    signals.off("SIGINT", onInt);
+    signals.off("SIGHUP", onHup);
+    await releasePidFile(env.paths.pid);
+  }
+}

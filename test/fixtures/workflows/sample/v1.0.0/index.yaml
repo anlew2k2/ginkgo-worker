@@ -1,0 +1,21 @@
+actions: [ask-human]
+stages:
+  - id: intake
+    instruction: stages/intake.md
+    steps:
+      - id: plan
+        type: plan
+        instruction: steps/plan.md
+      - id: synthesis
+        type: synthesis
+        instruction: steps/synthesis.md
+  - id: build
+    instruction: stages/build.md
+    steps:
+      - id: plan
+        type: plan
+        instruction: steps/plan.md
+      - id: synthesis
+        type: synthesis
+        instruction: steps/synthesis.md
+        actions: [review-diff]

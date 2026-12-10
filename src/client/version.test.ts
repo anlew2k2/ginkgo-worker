@@ -1,0 +1,17 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { compareApiVersion, CONTRACT_API_VERSION } from "./version.ts";
+
+describe("API version", () => {
+  it("matches the synced contract and carries the server commit stamp", async () => {
+    const doc: unknown = parse(await readFile(new URL("../../contracts/server-openapi.yaml", import.meta.url), "utf8"));
+    expect(doc).toMatchObject({ info: { version: CONTRACT_API_VERSION, "x-ginkgo-server-commit": expect.stringMatching(/^[0-9a-f]{40}$/) } });
+  });
+
+  it("accepts the same major, warns on another minor, refuses another major", () => {
+    expect(compareApiVersion("1.0", "1.0")).toEqual({ ok: true, warning: null });
+    expect(compareApiVersion("1.3", "1.0")).toMatchObject({ ok: true, warning: expect.stringContaining("minor") });
+    expect(compareApiVersion("2.0", "1.0")).toMatchObject({ ok: false });
+  });
+});

@@ -1,0 +1,32 @@
+// The attempt directory layout and input files (workflows.md §Ghép prompt): inputs/<name> for each input of
+// the claim, plus inputs/stage.md from the workflow.
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { isSafeRelativePath } from "../domain/workflow.ts";
+
+export interface AttemptDirs {
+  root: string;
+  inputs: string;
+  scratch: string;
+  /** Working directory of steps without a workspace. */
+  work: string;
+  prompt: string;
+  result: string;
+}
+
+export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDirs {
+  const root = join(attemptsRoot, attemptId);
+  return { root, inputs: join(root, "inputs"), scratch: join(root, "scratch"), work: join(root, "work"), prompt: join(root, "prompt.md"), result: join(root, "result.md") };
+}
+
+export async function createAttemptDirs(dirs: AttemptDirs): Promise<void> {
+  for (const dir of [dirs.root, dirs.inputs, dirs.scratch]) await mkdir(dir, { recursive: true, mode: 0o700 });
+}
+
+/** Write one input file; `name` comes from the server and must stay inside inputs/. */
+export async function writeInput(dirs: AttemptDirs, name: string, content: string): Promise<void> {
+  if (!isSafeRelativePath(name) || !name.endsWith(".md")) throw new Error(`unsafe input name ${JSON.stringify(name)}`);
+  const path = join(dirs.inputs, name);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(path, content, { mode: 0o600 });
+}
