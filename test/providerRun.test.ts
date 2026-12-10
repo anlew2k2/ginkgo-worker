@@ -1,0 +1,72 @@
+// Provider fallback (K17) and the step timeout (O5) through the real supervisor.
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolvePaths } from "../src/config/paths.ts";
+import { AttemptFailure } from "../src/domain/failure.ts";
+import { silentLogger } from "../src/lib/log.ts";
+import type { Capture } from "../src/services/supervisor/supervisor.ts";
+import type { ProviderAdapter } from "../src/services/providers/types.ts";
+import { DEFAULT_TIMINGS, type WorkerContext } from "../src/usecases/context.ts";
+import { runProviders } from "../src/usecases/providerRun.ts";
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "ginkgo-prov-"));
+});
+afterEach(() => rm(dir, { recursive: true, force: true }));
+
+function shellAdapter(name: string, script: string): ProviderAdapter {
+  return {
+    name,
+    probe: async () => "1.0.0",
+    launch: (input) => ({ executable: "/bin/sh", args: ["-c", script], cwd: input.workdir, env: { PATH: process.env.PATH ?? "/bin", RESULT: join(input.attemptDir, "result.md") } }),
+    parse: (c: Capture) => (c.exitCode === 0 ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 } } : { kind: "error", detail: `exit ${String(c.exitCode)}`, usage: null }),
+  };
+}
+
+function ctx(): Pick<WorkerContext, "paths" | "timings" | "log"> {
+  return { paths: resolvePaths({ GINKGO_HOME: dir }), timings: { ...DEFAULT_TIMINGS, stopGraceMs: 200 }, log: silentLogger };
+}
+
+function run(providers: ProviderAdapter[], deadlineMs = 10_000, signal = new AbortController().signal) {
+  return runProviders(ctx(), {
+    attemptId: "0193f000-0000-7000-8000-0000000000aa",
+    providers,
+    launch: { promptPath: join(dir, "prompt.md"), attemptDir: dir, workdir: dir, scratchDir: dir, readableDirs: [] },
+    resultPath: join(dir, "result.md"),
+    deadline: Date.now() + deadlineMs,
+    signal,
+    resetTo: null,
+  });
+}
+
+describe("provider run", () => {
+  it("falls back to the next provider on a provider error, with a fresh result file", async () => {
+    const first = shellAdapter("claude", 'echo partial > "$RESULT"; exit 2');
+    const second = shellAdapter("codex", 'test ! -e "$RESULT" && echo done > "$RESULT"');
+    const result = await run([first, second]);
+    expect(result.usage).toMatchObject({ provider: "codex", model: "codex" });
+    expect(await readFile(join(dir, "result.md"), "utf8")).toBe("done\n");
+  });
+
+  it("fails PROVIDER when every provider fails", async () => {
+    const error = await run([shellAdapter("claude", "exit 2"), shellAdapter("codex", "exit 3")]).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(AttemptFailure);
+    expect(error instanceof AttemptFailure && error.failureCause).toBe("PROVIDER");
+    expect(String(error)).toContain("claude: exit 2");
+  });
+
+  it("fails TIMEOUT when the step timeout elapses, without trying another provider", async () => {
+    const error = await run([shellAdapter("claude", "sleep 30"), shellAdapter("codex", "exit 0")], 300).then(() => null, (e: unknown) => e);
+    expect(error instanceof AttemptFailure && error.failureCause).toBe("TIMEOUT");
+  });
+
+  it("surfaces the abort reason (cancel, lease lost, shutdown)", async () => {
+    const controller = new AbortController();
+    const reason = new Error("cancelled for test");
+    setTimeout(() => controller.abort(reason), 200);
+    await expect(run([shellAdapter("claude", "sleep 30")], 10_000, controller.signal)).rejects.toBe(reason);
+  });
+});

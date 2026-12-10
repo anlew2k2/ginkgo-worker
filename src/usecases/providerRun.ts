@@ -25,7 +25,7 @@ export interface ProviderRun {
   usage: Usage;
 }
 
-export async function runProviders(ctx: WorkerContext, input: ProviderRunInput): Promise<ProviderRun> {
+export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" | "log">, input: ProviderRunInput): Promise<ProviderRun> {
   if (input.providers.length === 0) throw new AttemptFailure("PROVIDER", "no usable provider is configured on this worker");
   const errors: string[] = [];
   let usage: Usage | null = null;

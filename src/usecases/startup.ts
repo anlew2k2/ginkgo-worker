@@ -88,7 +88,7 @@ export async function releasePidFile(path: string): Promise<void> {
 }
 
 /** G8 and K26: stop leftover provider groups, fail attempts still leased, prune old local data. */
-export async function startupCleanup(paths: Paths, api: ServerApi, log: Logger, timings: Timings): Promise<void> {
+export async function startupCleanup(paths: Paths, api: Pick<ServerApi, "complete">, log: Logger, timings: Timings): Promise<void> {
   const reaped = await reapJournal(paths.journal, timings.stopGraceMs);
   for (const group of reaped.groups) log.info("startup.provider_group", { attempt_id: group.key, provider: group.label, result: group.result, group_exit: group.groupExit });
   for (const lease of await listLeases(paths.leases)) {

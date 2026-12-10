@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import type { Capture } from "../supervisor/supervisor.ts";
+import { createClaudeAdapter } from "./claude.ts";
+import { createCodexAdapter } from "./codex.ts";
+import { createCursorAdapter } from "./cursor.ts";
+import { createAntigravityAdapter } from "./antigravity.ts";
+import { createFixtureAdapter } from "./fixture.ts";
+import { probeProviders } from "./registry.ts";
+import type { LaunchInput } from "./types.ts";
+
+const capture = (extra: Partial<Capture>): Capture => ({ exitCode: 0, signal: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, stopped: null, groupExit: "CONFIRMED", spawnError: null, durationMs: 1, ...extra });
+const input: LaunchInput = { promptPath: "/a/prompt.md", attemptDir: "/a", workdir: "/w", scratchDir: "/a/scratch", readableDirs: ["/a", "/ws"] };
+const env = { PATH: "/bin", HOME: "/h", GINKGO_HOME: "/secret", DATABASE_URL: "postgres://x", PGPASSWORD: "p" };
+
+describe("provider adapters", () => {
+  it("claude: literal argv, cwd at the workdir, scrubbed env, usage from the envelope", () => {
+    const claude = createClaudeAdapter(env);
+    const spec = claude.launch(input);
+    expect(spec.args.slice(0, 2)).toEqual(["-p", "Read and follow the Ginkgo instructions in /a/prompt.md. Write result.md exactly as they require."]);
+    expect(spec.args).toEqual(expect.arrayContaining(["--output-format", "json", "--add-dir", "/a", "/ws"]));
+    expect(spec.cwd).toBe("/w");
+    expect(spec.env).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/a/scratch" });
+    const envelope = JSON.stringify({ is_error: false, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 }, modelUsage: { "claude-x": {} } });
+    expect(claude.parse(capture({ stdout: envelope }))).toEqual({ kind: "ok", usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 } });
+    expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 401" }) }))).toMatchObject({ kind: "error" });
+    expect(claude.parse(capture({ exitCode: 1, stderr: "boom" }))).toMatchObject({ kind: "error", detail: expect.stringContaining("exited with 1") });
+  });
+
+  it("codex: sums usage over turns and treats turn.failed as a provider error", () => {
+    const codex = createCodexAdapter(env);
+    expect(codex.launch(input).args.at(-1)).toContain("/a/prompt.md");
+    const ok = [{ type: "thread.started", thread_id: "t" }, { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 9 } }, { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 1 } }].map((e) => JSON.stringify(e)).join("\n");
+    expect(codex.parse(capture({ stdout: ok }))).toEqual({ kind: "ok", usage: { model: null, input_tokens: 70, output_tokens: 10, cached_tokens: 40 } });
+    expect(codex.parse(capture({ stdout: JSON.stringify({ type: "turn.failed", error: { message: "rate limit" } }) }))).toMatchObject({ kind: "error", detail: expect.stringContaining("rate limit") });
+  });
+
+  it("cursor and antigravity classify envelopes", () => {
+    expect(createCursorAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, usage: { inputTokens: 3, outputTokens: 2 } }) }))).toMatchObject({ kind: "ok", usage: { input_tokens: 3 } });
+    expect(createAntigravityAdapter(env).parse(capture({ stdout: JSON.stringify({ status: "ERROR" }) }))).toMatchObject({ kind: "error" });
+  });
+
+  it("enables the fixture provider only with GINKGO_FIXTURE_AGENTS=1", async () => {
+    const off = await probeProviders(["fixture"], () => createFixtureAdapter({}));
+    expect(off.usable).toEqual([]);
+    expect(off.unusable[0]?.reason).toContain("GINKGO_FIXTURE_AGENTS=1");
+    const on = await probeProviders(["fixture"], () => createFixtureAdapter({ GINKGO_FIXTURE_AGENTS: "1" }));
+    expect(on.usable.map((p) => p.adapter.name)).toEqual(["fixture"]);
+  });
+
+  it("reports a missing CLI as unusable", async () => {
+    const report = await probeProviders(["claude"], () => createClaudeAdapter(env, "ginkgo-no-such-cli"));
+    expect(report.usable).toEqual([]);
+    expect(report.unusable[0]?.name).toBe("claude");
+  });
+});
