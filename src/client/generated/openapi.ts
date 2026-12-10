@@ -589,6 +589,7 @@ export interface components {
             /** @description Never under `ginkgo/` */
             integration_branch: string;
         };
+        WorkspaceRequest: components["schemas"]["Workspace"];
         RunWorkspace: components["schemas"]["Workspace"] & {
             integration_head: components["schemas"]["CommitSha"];
         };
@@ -721,7 +722,7 @@ export interface components {
             nodes?: components["schemas"]["Node"][];
             /** @enum {string} */
             stage_result?: "PASS" | "NO_OP";
-            workspace?: components["schemas"]["Workspace"];
+            workspace?: components["schemas"]["WorkspaceRequest"];
             git?: {
                 head_commit?: components["schemas"]["CommitSha"];
                 branch_delivered?: components["schemas"]["BranchDelivered"];
@@ -1351,6 +1352,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
@@ -1369,7 +1371,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Workspace"];
+                "application/json": components["schemas"]["WorkspaceRequest"];
             };
         };
         responses: {

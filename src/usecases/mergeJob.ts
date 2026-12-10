@@ -100,7 +100,7 @@ export async function runMergeJob(input: MergeJobInput): Promise<MergeReport> {
       if (origin !== null && adoptable !== null) {
         state = await call(input, () => input.server.adopt(input.attemptId, { step_id: adoptable.step_id, head: origin }));
         report.adopted.push(adoptable.step_id);
-        await deleteRemoteBranch(checkout, adoptable.branch).catch(() => undefined);
+        await deleteStepBranches(checkout, adoptable.branch);
         handled++;
         continue;
       }
@@ -114,7 +114,7 @@ export async function runMergeJob(input: MergeJobInput): Promise<MergeReport> {
 
 async function cleanupBranch(input: MergeJobInput, checkout: string, state: MergeState, stepId: string): Promise<void> {
   const step = state.pending.find((p) => p.step_id === stepId);
-  if (step) await deleteRemoteBranch(checkout, step.branch).catch((error: unknown) => input.log.debug("merge.branch_delete_failed", { step_id: stepId, error }));
+  if (step) await deleteStepBranches(checkout, step.branch);
 }
 
 async function mergeOne(input: MergeJobInput, checkout: string, step: PendingStep, base: string, report: MergeReport): Promise<MergeState> {
@@ -144,6 +144,14 @@ async function mergeOne(input: MergeJobInput, checkout: string, step: PendingSte
   }
   const state = await call(input, () => input.server.merged(input.attemptId, { step_id: step.step_id, head }));
   report.merged.push(step.step_id);
-  await deleteRemoteBranch(checkout, step.branch).catch(() => undefined);
+  await deleteStepBranches(checkout, step.branch);
   return state;
+}
+
+/** Best effort: the merged step's branch, plus the conflicted step's branch when a RESOLVE step (which contains it) merged. */
+export async function deleteStepBranches(checkout: string, branch: string): Promise<void> {
+  const conflicted = /\.resolve-[0-9]+$/.test(branch) ? branch.replace(/\.resolve-[0-9]+$/, "") : null;
+  for (const name of conflicted === null ? [branch] : [branch, conflicted]) {
+    await deleteRemoteBranch(checkout, name).catch(() => undefined);
+  }
 }

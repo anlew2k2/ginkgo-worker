@@ -144,4 +144,14 @@ describe("merge loop (G2, G3)", () => {
     ws = { ...ws, repository: join(fx.root, "gone.git") };
     expect((await failure(job())).failureCause).toBe("NO_ACCESS");
   });
+
+  it("merging a RESOLVE step also deletes the conflicted step's branch it contains", async () => {
+    const conflicted = await pushCommit(fx, fx.base, "ginkgo/run-1/impl.b", { "s.txt": "b\n" }, "impl.b");
+    const resolve = await pushCommit(fx, conflicted, "ginkgo/run-1/impl.b.resolve-1", { "s.txt": "resolved\n" }, "resolve");
+    server.addPending("impl.b.resolve-1", "ginkgo/run-1/impl.b.resolve-1", resolve);
+    expect(await job()).toEqual({ merged: ["impl.b.resolve-1"], adopted: [], conflicts: [] });
+    sh(fx.seed, ["fetch", "--quiet", "--prune", "origin"]);
+    const refs = sh(fx.seed, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/ginkgo/"]);
+    expect(refs.trim()).toBe("");
+  });
 });
