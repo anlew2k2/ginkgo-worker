@@ -19,10 +19,29 @@ import { tempHome, writeSettings, type TempHome } from "./helpers/home.ts";
 
 const TOKEN = "gk_w_loop-test-token";
 const STAGES: StageDef[] = [
-  { id: "intake", steps: [{ id: "plan", type: "plan" }, { id: "synthesis", type: "synthesis" }] },
-  { id: "build", steps: [{ id: "plan", type: "plan" }, { id: "synthesis", type: "synthesis", actions: ["review-diff"] }] },
+  {
+    id: "intake",
+    steps: [
+      { id: "plan", type: "plan" },
+      { id: "synthesis", type: "synthesis" },
+    ],
+  },
+  {
+    id: "build",
+    steps: [
+      { id: "plan", type: "plan" },
+      { id: "synthesis", type: "synthesis", actions: ["review-diff"] },
+    ],
+  },
 ];
-const TIMINGS: Timings = { heartbeatMs: 100, leaseMs: 5_000, idleBackoffMs: [20, 50, 100], retryDelaysMs: [20, 50], stopGraceMs: 500, captureBytes: 256 * 1024 };
+const TIMINGS: Timings = {
+  heartbeatMs: 100,
+  leaseMs: 5_000,
+  idleBackoffMs: [20, 50, 100],
+  retryDelaysMs: [20, 50],
+  stopGraceMs: 500,
+  captureBytes: 256 * 1024,
+};
 
 let fx: GitFixture;
 let home: TempHome;
@@ -57,7 +76,15 @@ afterEach(async () => {
 
 async function runUntilFinished(): Promise<void> {
   const signals = new EventEmitter();
-  const worker = startCommand({ paths: resolvePaths({ GINKGO_HOME: home.dir }), log: silentLogger, out: () => undefined, env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" }, workerVersion: "0.1.0-test", timings: TIMINGS, signals });
+  const worker = startCommand({
+    paths: resolvePaths({ GINKGO_HOME: home.dir }),
+    log: silentLogger,
+    out: () => undefined,
+    env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" },
+    workerVersion: "0.1.0-test",
+    timings: TIMINGS,
+    signals,
+  });
   const deadline = Date.now() + 60_000;
   while (engine.status === "RUNNING" && Date.now() < deadline) await sleep(50);
   signals.emit("SIGTERM");
@@ -71,7 +98,9 @@ const intake = (origin: string) => `  intake.synthesis:
 
 describe("pull loop against a fake server", () => {
   it("runs plan → task → MERGE → synthesis, retrying an invalid result, and delivers the branch", async () => {
-    engine = new FakeEngine(STAGES, task(`steps:
+    engine = new FakeEngine(
+      STAGES,
+      task(`steps:
   intake.plan:
     - json: "{not json"
     - outcome: DONE
@@ -80,12 +109,22 @@ ${intake(fx.origin)}
     - nodes:
         - {id: code, content: "Write the demo file.", writes_code: true}
   build.code:
-    - commit: {message: "feat: demo", files: {"demo.txt": "demo\\n"}}`), { slug: "sample", version: "v1.0.0", hash: await sampleHash() });
+    - commit: {message: "feat: demo", files: {"demo.txt": "demo\\n"}}`),
+      { slug: "sample", version: "v1.0.0", hash: await sampleHash() },
+    );
     await runUntilFinished();
 
     expect(engine.status).toBe("DONE");
     const byStep = engine.completions.map((c) => `${c.step ?? "MERGE"}:${c.body.outcome}${c.body.failure ? `/${c.body.failure.cause}` : ""}`);
-    expect(byStep).toEqual(["intake.plan:FAILED/INVALID_OUTPUT", "intake.plan:DONE", "intake.synthesis:DONE", "build.plan:DONE", "build.code:DONE", "MERGE:DONE", "build.synthesis:DONE"]);
+    expect(byStep).toEqual([
+      "intake.plan:FAILED/INVALID_OUTPUT",
+      "intake.plan:DONE",
+      "intake.synthesis:DONE",
+      "build.plan:DONE",
+      "build.code:DONE",
+      "MERGE:DONE",
+      "build.synthesis:DONE",
+    ]);
     expect(engine.completions[0]?.body.failure?.detail).toContain("not valid JSON");
 
     const head = engine.merge?.integrationHead ?? "";
@@ -105,12 +144,16 @@ ${intake(fx.origin)}
     const attemptDirs = await readdir(join(home.dir, "data", "attempts"));
     expect(attemptDirs.length).toBeGreaterThan(0);
     for (const dir of attemptDirs) expect(existsSync(join(home.dir, "data", "attempts", dir, "scratch"))).toBe(false);
-    expect(server.requests.filter((r) => r.path !== "/api/v1/meta").every((r) => r.authorization === `Bearer ${TOKEN}` && r.workerVersion === "0.1.0-test")).toBe(true);
+    expect(
+      server.requests.filter((r) => r.path !== "/api/v1/meta").every((r) => r.authorization === `Bearer ${TOKEN}` && r.workerVersion === "0.1.0-test"),
+    ).toBe(true);
     expect(await readFile(join(home.dir, "worker.pid"), "utf8").catch(() => "gone")).toBe("gone");
   });
 
   it("turns a merge conflict into a RESOLVE step that merges, then delivers", async () => {
-    engine = new FakeEngine(STAGES, task(`steps:
+    engine = new FakeEngine(
+      STAGES,
+      task(`steps:
 ${intake(fx.origin)}
   build.plan:
     - nodes:
@@ -119,7 +162,9 @@ ${intake(fx.origin)}
   build.a:
     - commit: {message: "a", files: {"shared.txt": "from a\\n"}}
   build.b:
-    - commit: {message: "b", files: {"shared.txt": "from b\\n"}}`), { slug: "sample", version: "v1.0.0", hash: await sampleHash() });
+    - commit: {message: "b", files: {"shared.txt": "from b\\n"}}`),
+      { slug: "sample", version: "v1.0.0", hash: await sampleHash() },
+    );
     await runUntilFinished();
 
     expect(engine.status).toBe("DONE");
@@ -138,11 +183,23 @@ ${intake(fx.origin)}
   });
 
   it("stops the provider and completes CANCELLED when the run is cancelled", async () => {
-    engine = new FakeEngine(STAGES, task(`steps:
+    engine = new FakeEngine(
+      STAGES,
+      task(`steps:
   intake.plan:
-    - sleep_ms: 30000`), { slug: "sample", version: "v1.0.0", hash: await sampleHash() });
+    - sleep_ms: 30000`),
+      { slug: "sample", version: "v1.0.0", hash: await sampleHash() },
+    );
     const signals = new EventEmitter();
-    const worker = startCommand({ paths: resolvePaths({ GINKGO_HOME: home.dir }), log: silentLogger, out: () => undefined, env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" }, workerVersion: "0.1.0-test", timings: TIMINGS, signals });
+    const worker = startCommand({
+      paths: resolvePaths({ GINKGO_HOME: home.dir }),
+      log: silentLogger,
+      out: () => undefined,
+      env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" },
+      workerVersion: "0.1.0-test",
+      timings: TIMINGS,
+      signals,
+    });
     while (engine.attempts.size === 0) await sleep(20);
     await sleep(300);
     engine.status = "CANCELLING";

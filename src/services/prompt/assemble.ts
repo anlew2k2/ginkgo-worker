@@ -50,10 +50,7 @@ export function fill(template: string, values: Partial<Record<Placeholder, strin
   });
 }
 
-export type GitMode =
-  | { mode: "write"; stepBranch: string; startCommit: string }
-  | { mode: "read"; integrationHead: string }
-  | { mode: "none" };
+export type GitMode = { mode: "write"; stepBranch: string; startCommit: string } | { mode: "read"; integrationHead: string } | { mode: "none" };
 
 export interface PromptWorkspace {
   repository: string;
@@ -103,7 +100,14 @@ function baseValues(ctx: PromptContext): Partial<Record<Placeholder, string>> {
     replans_left: String(ctx.replansLeft),
     max_plan_steps: String(ctx.maxPlanSteps),
   };
-  if (ws) Object.assign(values, { repository: ws.repository, base_branch: ws.base_branch, base_commit: ws.base_commit, integration_branch: ws.integration_branch, integration_head: ws.integration_head });
+  if (ws)
+    Object.assign(values, {
+      repository: ws.repository,
+      base_branch: ws.base_branch,
+      base_commit: ws.base_commit,
+      integration_branch: ws.integration_branch,
+      integration_head: ws.integration_head,
+    });
   if (ctx.git.mode === "write") Object.assign(values, { step_branch: ctx.git.stepBranch, start_commit: ctx.git.startCommit });
   if (ctx.resolve) Object.assign(values, { resolve_step: ctx.resolve.stepId, resolve_branch: ctx.resolve.branch, resolve_head: ctx.resolve.head });
   return values;

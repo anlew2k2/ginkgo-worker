@@ -45,7 +45,8 @@ async function recordIntent(input: IntegrationInput, workspace: Workspace): Prom
     await retryTransient(() => input.server.intent(input.attemptId, workspace), isTransient, input.retry);
   } catch (error) {
     if (isLeaseLost(error)) throw new LeaseLost({ cause: error });
-    if (error instanceof ApiError && (error.code === "WORKSPACE_ALREADY_SET" || error.status === 400)) throw invalid(`the server refused the workspace intent: ${error.message}`);
+    if (error instanceof ApiError && (error.code === "WORKSPACE_ALREADY_SET" || error.status === 400))
+      throw invalid(`the server refused the workspace intent: ${error.message}`);
     throw error;
   }
 }
@@ -65,15 +66,25 @@ export async function createIntegrationBranch(input: IntegrationInput): Promise<
   if (!(await commitExists(checkout.path, baseCommit)) || !(await isAncestor(checkout.path, baseCommit, baseTip))) {
     throw invalid(`base_commit ${baseCommit} is not an ancestor of origin/${request.base_branch} (${baseTip})`);
   }
-  const workspace: Workspace = { repository: request.repository, base_branch: request.base_branch, base_commit: baseCommit, integration_branch: request.integration_branch };
+  const workspace: Workspace = {
+    repository: request.repository,
+    base_branch: request.base_branch,
+    base_commit: baseCommit,
+    integration_branch: request.integration_branch,
+  };
   const existing = heads.get(request.integration_branch);
   if (existing !== undefined) {
     if (existing === baseCommit && intentMatches(input.intent, input.stepId, workspace)) return workspace;
     throw invalid(`integration branch ${request.integration_branch} already exists on origin at ${existing}; choose a new branch name`);
   }
   await recordIntent(input, workspace);
-  const pushed = await retryTransient(() => pushBranch(checkout.path, baseCommit, request.integration_branch, { kind: "lease", expect: null }), isTransient, input.retry);
+  const pushed = await retryTransient(
+    () => pushBranch(checkout.path, baseCommit, request.integration_branch, { kind: "lease", expect: null }),
+    isTransient,
+    input.retry,
+  );
   if (pushed === "rejected" && (await remoteBranch(checkout.path, request.integration_branch)) === baseCommit) return workspace;
-  if (pushed === "rejected") throw invalid(`integration branch ${request.integration_branch} appeared on origin while it was being created; choose a new branch name`);
+  if (pushed === "rejected")
+    throw invalid(`integration branch ${request.integration_branch} appeared on origin while it was being created; choose a new branch name`);
   return workspace;
 }

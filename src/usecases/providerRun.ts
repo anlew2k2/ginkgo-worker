@@ -35,17 +35,26 @@ export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" 
       if (input.resetTo) await resetWorktree(input.launch.workdir, input.resetTo.commit, input.resetTo.branch);
     }
     const remaining = input.deadline - Date.now();
-    if (remaining <= 0) throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);
+    if (remaining <= 0)
+      throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);
     const spec = provider.launch(input.launch);
     ctx.log.info("provider.start", { attempt_id: input.attemptId, provider: provider.name });
     const capture = await runSupervised(
       { key: input.attemptId, label: provider.name, executable: spec.executable, args: spec.args, cwd: spec.cwd, env: spec.env, timeoutMs: remaining },
-      { journalDir: ctx.paths.journal, graceMs: ctx.timings.stopGraceMs, stdoutCap: ctx.timings.captureBytes, stderrCap: ctx.timings.captureBytes, signal: input.signal },
+      {
+        journalDir: ctx.paths.journal,
+        graceMs: ctx.timings.stopGraceMs,
+        stdoutCap: ctx.timings.captureBytes,
+        stderrCap: ctx.timings.captureBytes,
+        signal: input.signal,
+      },
     );
     if (capture.stopped === "aborted") throw input.signal.reason;
     if (capture.stopped === "timeout") throw new AttemptFailure("TIMEOUT", `provider ${provider.name} did not finish within step_timeout_minutes`);
     const outcome = provider.parse(capture);
-    usage = outcome.usage ? { provider: provider.name, ...outcome.usage } : { provider: provider.name, model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
+    usage = outcome.usage
+      ? { provider: provider.name, ...outcome.usage }
+      : { provider: provider.name, model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
     if (outcome.kind === "ok") return { usage };
     ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, detail: outcome.detail });
     errors.push(`${provider.name}: ${outcome.detail}`);

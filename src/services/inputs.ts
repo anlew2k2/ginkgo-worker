@@ -16,7 +16,14 @@ export interface AttemptDirs {
 
 export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDirs {
   const root = join(attemptsRoot, attemptId);
-  return { root, inputs: join(root, "inputs"), scratch: join(root, "scratch"), work: join(root, "work"), prompt: join(root, "prompt.md"), result: join(root, "result.md") };
+  return {
+    root,
+    inputs: join(root, "inputs"),
+    scratch: join(root, "scratch"),
+    work: join(root, "work"),
+    prompt: join(root, "prompt.md"),
+    result: join(root, "result.md"),
+  };
 }
 
 export async function createAttemptDirs(dirs: AttemptDirs): Promise<void> {

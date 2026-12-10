@@ -28,7 +28,14 @@ beforeEach(async () => {
 afterEach(() => home.cleanup());
 
 function env(extra: Partial<CommandEnv> = {}): CommandEnv {
-  return { paths: resolvePaths({ GINKGO_HOME: home.dir }), log: silentLogger, out: (line) => out.push(line), env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" }, workerVersion: "test", ...extra };
+  return {
+    paths: resolvePaths({ GINKGO_HOME: home.dir }),
+    log: silentLogger,
+    out: (line) => out.push(line),
+    env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" },
+    workerVersion: "test",
+    ...extra,
+  };
 }
 
 describe("start checks", () => {
@@ -80,8 +87,20 @@ describe("restart cleanup", () => {
     const identity = await identityOf(leftover.pid ?? 0);
     if (!identity) throw new Error("no identity");
     await writeEntry(paths.journal, { key: "0193f000-0000-7000-8000-00000000000a", label: "claude", group: identity, started_at: new Date().toISOString() });
-    await recordLease(paths.leases, { attempt_id: "0193f000-0000-7000-8000-00000000000a", kind: "STEP", step_id: "s.plan", workflow_version: "v1.0.0", claimed_at: "x" });
-    await recordLease(paths.leases, { attempt_id: "0193f000-0000-7000-8000-00000000000b", kind: "MERGE", step_id: null, workflow_version: "v1.0.0", claimed_at: "x" });
+    await recordLease(paths.leases, {
+      attempt_id: "0193f000-0000-7000-8000-00000000000a",
+      kind: "STEP",
+      step_id: "s.plan",
+      workflow_version: "v1.0.0",
+      claimed_at: "x",
+    });
+    await recordLease(paths.leases, {
+      attempt_id: "0193f000-0000-7000-8000-00000000000b",
+      kind: "MERGE",
+      step_id: null,
+      workflow_version: "v1.0.0",
+      claimed_at: "x",
+    });
     const old = join(paths.attempts, "old-attempt");
     const fresh = join(paths.attempts, "fresh-attempt");
     await mkdir(old, { recursive: true });
@@ -100,7 +119,15 @@ describe("restart cleanup", () => {
 
     expect(groupAlive(identity.pgid)).toBe(false);
     expect(completes).toEqual([
-      { id: "0193f000-0000-7000-8000-00000000000a", body: { outcome: "FAILED", failure: { cause: "HARNESS", detail: "the worker restarted while the attempt ran" }, workflow_version: "v1.0.0", result_md: "" } },
+      {
+        id: "0193f000-0000-7000-8000-00000000000a",
+        body: {
+          outcome: "FAILED",
+          failure: { cause: "HARNESS", detail: "the worker restarted while the attempt ran" },
+          workflow_version: "v1.0.0",
+          result_md: "",
+        },
+      },
     ]);
     expect(await readdir(paths.leases)).toEqual([]);
     expect(await readdir(paths.journal)).toEqual([]);

@@ -6,7 +6,12 @@ import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 export function antigravityUsage(envelope: Record<string, unknown> | null): UsageReport | null {
   if (!envelope) return null;
   const usage = record(envelope.usage);
-  return { model: typeof envelope.model === "string" ? envelope.model : null, input_tokens: count(usage.input_tokens), output_tokens: count(usage.output_tokens), cached_tokens: count(usage.cache_read_tokens) };
+  return {
+    model: typeof envelope.model === "string" ? envelope.model : null,
+    input_tokens: count(usage.input_tokens),
+    output_tokens: count(usage.output_tokens),
+    cached_tokens: count(usage.cache_read_tokens),
+  };
 }
 
 export function createAntigravityAdapter(env: Record<string, string | undefined> = process.env, executable = "agy"): ProviderAdapter {
@@ -23,7 +28,8 @@ export function createAntigravityAdapter(env: Record<string, string | undefined>
       const usage = antigravityUsage(envelope);
       const abnormal = abnormalExit(capture);
       if (abnormal) return failure(abnormal, capture, usage);
-      if (envelope !== null && envelope.status !== undefined && envelope.status !== "SUCCESS") return failure(`status ${String(envelope.status)}`, capture, usage);
+      if (envelope !== null && envelope.status !== undefined && envelope.status !== "SUCCESS")
+        return failure(`status ${typeof envelope.status === "string" ? envelope.status : JSON.stringify(envelope.status)}`, capture, usage);
       return { kind: "ok", usage };
     },
   };

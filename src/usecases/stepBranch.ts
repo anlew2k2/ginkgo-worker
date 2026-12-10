@@ -66,14 +66,21 @@ export interface FinishCodeInput {
 
 /** Check the worktree and push the step branch. Returns the head to report as `git.head_commit`. */
 export async function finishCodeStep(input: FinishCodeInput): Promise<string> {
-  if (!(await isClean(input.worktree))) throw new AttemptFailure("INVALID_OUTPUT", "the worktree has uncommitted or untracked changes; commit all work and leave it clean");
+  if (!(await isClean(input.worktree)))
+    throw new AttemptFailure("INVALID_OUTPUT", "the worktree has uncommitted or untracked changes; commit all work and leave it clean");
   const head = await revParse(input.worktree, "HEAD");
   if (head === null) throw new AttemptFailure("INVALID_OUTPUT", "the worktree has no HEAD commit");
   if (!(await isAncestor(input.worktree, input.startCommit, head))) {
-    throw new AttemptFailure("INVALID_OUTPUT", `HEAD ${head} does not descend from the start commit ${input.startCommit}; do not rewrite history or switch branches`);
+    throw new AttemptFailure(
+      "INVALID_OUTPUT",
+      `HEAD ${head} does not descend from the start commit ${input.startCommit}; do not rewrite history or switch branches`,
+    );
   }
   if (input.mustContain !== null && !(await isAncestor(input.worktree, input.mustContain, head))) {
-    throw new AttemptFailure("INVALID_OUTPUT", `HEAD ${head} does not contain the conflicted head ${input.mustContain}; merge origin/<branch> and commit the merge`);
+    throw new AttemptFailure(
+      "INVALID_OUTPUT",
+      `HEAD ${head} does not contain the conflicted head ${input.mustContain}; merge origin/<branch> and commit the merge`,
+    );
   }
   if (head === input.startCommit) return head;
   await input.heartbeat();
@@ -92,7 +99,10 @@ export async function verifyDelivery(workspace: RunWorkspace, location: RepoLoca
   try {
     origin = await retryTransient(() => remoteBranch(checkout, workspace.integration_branch), isTransient, retry);
   } catch (error) {
-    return { delivered: false, explanation: `Ginkgo could not read the integration branch \`${workspace.integration_branch}\` on origin: ${error instanceof Error ? error.message : String(error)}` };
+    return {
+      delivered: false,
+      explanation: `Ginkgo could not read the integration branch \`${workspace.integration_branch}\` on origin: ${error instanceof Error ? error.message : String(error)}`,
+    };
   }
   if (origin === workspace.integration_head) return { delivered: true, commit: origin };
   const where = origin === null ? "is missing on origin" : `is at \`${origin}\` on origin`;

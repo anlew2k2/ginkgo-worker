@@ -22,16 +22,38 @@ afterEach(() => fx.cleanup());
 const location = () => ({ workspaces: [fx.root], reposDir: join(fx.root, "repos") });
 
 async function prepare(stepId: string, start: string, resolveBranch: string | null = null) {
-  return prepareCodeWorktree({ workspace: ws, runId: "run-1", stepId, startCommit: start, resolveBranch, path: join(fx.root, "wt", stepId), location: location(), retry });
+  return prepareCodeWorktree({
+    workspace: ws,
+    runId: "run-1",
+    stepId,
+    startCommit: start,
+    resolveBranch,
+    path: join(fx.root, "wt", stepId),
+    location: location(),
+    retry,
+  });
 }
 
 function finish(checkout: string, worktree: string, stepId: string, start: string, mustContain: string | null = null): Promise<string> {
-  const input: FinishCodeInput = { checkout, worktree, branch: `ginkgo/run-1/${stepId}`, startCommit: start, mustContain, heartbeat: async () => void heartbeats++, retry };
+  const input: FinishCodeInput = {
+    checkout,
+    worktree,
+    branch: `ginkgo/run-1/${stepId}`,
+    startCommit: start,
+    mustContain,
+    heartbeat: async () => {
+      heartbeats++;
+    },
+    retry,
+  };
   return finishCodeStep(input);
 }
 
 async function failure(promise: Promise<unknown>): Promise<AttemptFailure> {
-  const error = await promise.then(() => null, (e: unknown) => e);
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
   if (!(error instanceof AttemptFailure)) throw new Error(`expected AttemptFailure, got ${String(error)}`);
   return error;
 }
@@ -139,6 +161,6 @@ describe("branch verification (G7)", () => {
     sh(fx.seed, ["push", "--quiet", "origin", ":refs/heads/feature/x"]);
     const gone = await verifyDelivery(ws, location(), retry);
     expect(gone).toMatchObject({ delivered: false });
-    expect(gone.delivered === false && gone.explanation).toContain("missing on origin");
+    expect(!gone.delivered && gone.explanation).toContain("missing on origin");
   });
 });

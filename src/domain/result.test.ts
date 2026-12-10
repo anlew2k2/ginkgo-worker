@@ -11,7 +11,9 @@ describe("parseResultMarkdown", () => {
   });
 
   it("accepts trailing whitespace after the block and a workspace without base_commit", () => {
-    const parsed = parseResultMarkdown(block('{"outcome":"DONE","stage_result":"PASS","workspace":{"repository":"/tmp/o.git","base_branch":"main","integration_branch":"feature/x"}}') + "\n\n");
+    const parsed = parseResultMarkdown(
+      block('{"outcome":"DONE","stage_result":"PASS","workspace":{"repository":"/tmp/o.git","base_branch":"main","integration_branch":"feature/x"}}') + "\n\n",
+    );
     expect(parsed.decision.workspace).toEqual({ repository: "/tmp/o.git", base_branch: "main", integration_branch: "feature/x" });
   });
 
@@ -24,7 +26,11 @@ describe("parseResultMarkdown", () => {
     ["unknown key", block('{"outcome":"DONE","extra":1}'), "result.extra"],
     ["bad node id", block('{"outcome":"DONE","nodes":[{"id":"Bad_Id","content":"x"}]}'), "result.nodes[0].id"],
     ["empty content", block('{"outcome":"DONE","nodes":[{"id":"a","content":""}]}'), "result.nodes[0].content"],
-    ["bad base commit", block('{"outcome":"DONE","workspace":{"repository":"r","base_branch":"m","integration_branch":"f","base_commit":"abc"}}'), "workspace.base_commit"],
+    [
+      "bad base commit",
+      block('{"outcome":"DONE","workspace":{"repository":"r","base_branch":"m","integration_branch":"f","base_commit":"abc"}}'),
+      "workspace.base_commit",
+    ],
   ])("rejects %s", (_name, text, message) => {
     expect(() => parseResultMarkdown(text)).toThrow(InvalidResult);
     expect(() => parseResultMarkdown(text)).toThrow(message);

@@ -56,7 +56,10 @@ export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random
     }
     idle = 0;
     const id = claim.attempt_id;
-    running.set(id, runAttempt(ctx, claim, shutdown).finally(() => finished(id)));
+    running.set(
+      id,
+      runAttempt(ctx, claim, shutdown).finally(() => finished(id)),
+    );
   }
   await Promise.allSettled(running.values());
 }

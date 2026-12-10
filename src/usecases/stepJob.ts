@@ -35,7 +35,13 @@ function decideResult(parsed: ParsedResult, claim: Claim, step: ClaimStep, prepa
       type: step.type,
       replansLeft: claim.limits.replans_left,
       runWorkspace: ws ? { repository: ws.repository, base_branch: ws.base_branch, integration_branch: ws.integration_branch } : null,
-      graph: { declared: stage.steps.map((s) => s.id), synthesisId: synthesis, existing: existingLocalIds(claim, step), catalogue: actionCatalogue(prepared.workflow.index), maxNodes: claim.limits.max_plan_steps },
+      graph: {
+        declared: stage.steps.map((s) => s.id),
+        synthesisId: synthesis,
+        existing: existingLocalIds(claim, step),
+        catalogue: actionCatalogue(prepared.workflow.index),
+        maxNodes: claim.limits.max_plan_steps,
+      },
     });
   } catch (error) {
     if (error instanceof InvalidResult) throw new AttemptFailure("INVALID_OUTPUT", error.reason, { cause: error });
@@ -50,7 +56,11 @@ export async function readResult(dirs: Pick<AttemptDirs, "result">): Promise<Par
   const read = await readRegularFileBounded(dirs.result, MAX_RESULT_BYTES);
   if (read.kind === "missing") throw new AttemptFailure("INVALID_OUTPUT", `the agent wrote no result.md (expected at ${dirs.result})`);
   if (read.kind === "not-regular") throw new AttemptFailure("INVALID_OUTPUT", "result.md must be a regular file, not a symlink, FIFO or device");
-  if (read.kind === "too-large") throw new AttemptFailure("INVALID_OUTPUT", `result.md is larger than 4 MiB (${read.bytes} bytes or more); keep it short (aim under 64 KiB) and point to commits, branches or links`);
+  if (read.kind === "too-large")
+    throw new AttemptFailure(
+      "INVALID_OUTPUT",
+      `result.md is larger than 4 MiB (${read.bytes} bytes or more); keep it short (aim under 64 KiB) and point to commits, branches or links`,
+    );
   try {
     return parseResultMarkdown(read.text);
   } catch (error) {
@@ -69,7 +79,15 @@ function needsDelivery(step: ClaimStep, decided: Decided, ws: RunWorkspace | nul
   return step.type === "synthesis" && closesStage && step.stage_index === step.stage_count - 1 && ws !== null && ws.integration_head !== ws.base_commit;
 }
 
-async function finalize(ctx: WorkerContext, claim: Claim, step: ClaimStep, prepared: PreparedStep, parsed: ParsedResult, usage: Usage, handle: AttemptHandle): Promise<JobResult> {
+async function finalize(
+  ctx: WorkerContext,
+  claim: Claim,
+  step: ClaimStep,
+  prepared: PreparedStep,
+  parsed: ParsedResult,
+  usage: Usage,
+  handle: AttemptHandle,
+): Promise<JobResult> {
   const decided = decideResult(parsed, claim, step, prepared);
   const retry = { delaysMs: ctx.timings.retryDelaysMs, signal: handle.signal };
   const location = { workspaces: ctx.live().settings.worker.workspaces, reposDir: ctx.paths.repos };
@@ -94,7 +112,15 @@ async function finalize(ctx: WorkerContext, claim: Claim, step: ClaimStep, prepa
     result.git = { head_commit: head };
   }
   if (step.type === "synthesis" && decided.outcome === "DONE" && decided.workspace) {
-    result.workspace = await createIntegrationBranch({ attemptId: claim.attempt_id, stepId: step.step_id, request: decided.workspace, intent: claim.run.intent, server: ctx.api, location, retry });
+    result.workspace = await createIntegrationBranch({
+      attemptId: claim.attempt_id,
+      stepId: step.step_id,
+      request: decided.workspace,
+      intent: claim.run.intent,
+      server: ctx.api,
+      location,
+      retry,
+    });
   }
   const ws = claim.run.workspace;
   if (needsDelivery(step, decided, ws)) {
@@ -136,7 +162,16 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
         workdir: prepared.workdir,
         scratchDir: dirs.scratch,
         readableDirs: [dirs.root, ...live.settings.worker.workspaces],
-        fixture: { step_id: step.step_id, stage_id: step.stage_id, type: step.type, writes_code: step.writes_code, workdir: prepared.workdir, result_path: dirs.result, inputs_dir: dirs.inputs, resolve_branch: step.resolves?.branch ?? null },
+        fixture: {
+          step_id: step.step_id,
+          stage_id: step.stage_id,
+          type: step.type,
+          writes_code: step.writes_code,
+          workdir: prepared.workdir,
+          result_path: dirs.result,
+          inputs_dir: dirs.inputs,
+          resolve_branch: step.resolves?.branch ?? null,
+        },
       },
       resultPath: dirs.result,
       deadline,
@@ -146,8 +181,13 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
     const parsed = await readResult(dirs);
     return await finalize(ctx, claim, step, prepared, parsed, run.usage, handle);
   } finally {
-    if (prepared.worktree) await removeWorktree(prepared.worktree.checkout, prepared.worktree.path).catch((error: unknown) => ctx.log.warn("worktree.remove_failed", { attempt_id: claim.attempt_id, error }));
+    if (prepared.worktree)
+      await removeWorktree(prepared.worktree.checkout, prepared.worktree.path).catch((error: unknown) =>
+        ctx.log.warn("worktree.remove_failed", { attempt_id: claim.attempt_id, error }),
+      );
     // Scratch holds build output and tool caches an agent redirected there (it can reach gigabytes); nothing reads it later.
-    await rm(dirs.scratch, { recursive: true, force: true }).catch((error: unknown) => ctx.log.warn("scratch.remove_failed", { attempt_id: claim.attempt_id, error }));
+    await rm(dirs.scratch, { recursive: true, force: true }).catch((error: unknown) =>
+      ctx.log.warn("scratch.remove_failed", { attempt_id: claim.attempt_id, error }),
+    );
   }
 }

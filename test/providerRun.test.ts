@@ -21,8 +21,16 @@ function shellAdapter(name: string, script: string): ProviderAdapter {
   return {
     name,
     probe: async () => "1.0.0",
-    launch: (input) => ({ executable: "/bin/sh", args: ["-c", script], cwd: input.workdir, env: { PATH: process.env.PATH ?? "/bin", RESULT: join(input.attemptDir, "result.md") } }),
-    parse: (c: Capture) => (c.exitCode === 0 ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 } } : { kind: "error", detail: `exit ${String(c.exitCode)}`, usage: null }),
+    launch: (input) => ({
+      executable: "/bin/sh",
+      args: ["-c", script],
+      cwd: input.workdir,
+      env: { PATH: process.env.PATH ?? "/bin", RESULT: join(input.attemptDir, "result.md") },
+    }),
+    parse: (c: Capture) =>
+      c.exitCode === 0
+        ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 } }
+        : { kind: "error", detail: `exit ${String(c.exitCode)}`, usage: null },
   };
 }
 
@@ -52,14 +60,20 @@ describe("provider run", () => {
   });
 
   it("fails PROVIDER when every provider fails", async () => {
-    const error = await run([shellAdapter("claude", "exit 2"), shellAdapter("codex", "exit 3")]).then(() => null, (e: unknown) => e);
+    const error = await run([shellAdapter("claude", "exit 2"), shellAdapter("codex", "exit 3")]).then(
+      () => null,
+      (e: unknown) => e,
+    );
     expect(error).toBeInstanceOf(AttemptFailure);
     expect(error instanceof AttemptFailure && error.failureCause).toBe("PROVIDER");
     expect(String(error)).toContain("claude: exit 2");
   });
 
   it("fails TIMEOUT when the step timeout elapses, without trying another provider", async () => {
-    const error = await run([shellAdapter("claude", "sleep 30"), shellAdapter("codex", "exit 0")], 300).then(() => null, (e: unknown) => e);
+    const error = await run([shellAdapter("claude", "sleep 30"), shellAdapter("codex", "exit 0")], 300).then(
+      () => null,
+      (e: unknown) => e,
+    );
     expect(error instanceof AttemptFailure && error.failureCause).toBe("TIMEOUT");
   });
 

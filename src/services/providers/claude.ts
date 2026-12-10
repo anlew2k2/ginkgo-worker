@@ -3,11 +3,22 @@ import type { Capture } from "../supervisor/supervisor.ts";
 import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record } from "./common.ts";
 import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 
+/** The provider's own error text, when it gave one as a string. */
+function errorText(...candidates: unknown[]): string {
+  const text = candidates.find((c): c is string => typeof c === "string");
+  return (text ?? "").slice(0, 300);
+}
+
 export function claudeUsage(envelope: Record<string, unknown> | null): UsageReport | null {
   if (!envelope) return null;
   const usage = record(envelope.usage);
   const models = Object.keys(record(envelope.modelUsage));
-  return { model: models[0] ?? null, input_tokens: count(usage.input_tokens), output_tokens: count(usage.output_tokens), cached_tokens: count(usage.cache_read_input_tokens) };
+  return {
+    model: models[0] ?? null,
+    input_tokens: count(usage.input_tokens),
+    output_tokens: count(usage.output_tokens),
+    cached_tokens: count(usage.cache_read_input_tokens),
+  };
 }
 
 export function createClaudeAdapter(env: Record<string, string | undefined> = process.env, executable = "claude"): ProviderAdapter {
@@ -24,7 +35,7 @@ export function createClaudeAdapter(env: Record<string, string | undefined> = pr
       const usage = claudeUsage(envelope);
       const abnormal = abnormalExit(capture);
       if (abnormal) return failure(abnormal, capture, usage, typeof envelope?.result === "string" ? envelope.result.slice(0, 300) : "");
-      if (envelope?.is_error === true) return failure("provider reported an error", capture, usage, String(envelope.result ?? envelope.subtype ?? "").slice(0, 300));
+      if (envelope?.is_error === true) return failure("provider reported an error", capture, usage, errorText(envelope.result, envelope.subtype));
       return { kind: "ok", usage };
     },
   };

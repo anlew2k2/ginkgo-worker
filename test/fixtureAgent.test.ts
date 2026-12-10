@@ -19,9 +19,23 @@ async function runFixture(files: Record<string, string>) {
   await mkdir(work, { recursive: true });
   await mkdir(inputs, { recursive: true });
   execFileSync("git", ["init", "--quiet", work]);
-  const commit = Object.entries(files).map(([p, c]) => `          "${p}": "${c}"`).join("\n");
-  await writeFile(join(inputs, "task.md"), `T\n\n\`\`\`ginkgo-fixture\nsteps:\n  s.code:\n    - commit:\n        message: m\n        files:\n${commit}\n\`\`\`\n`);
-  const info = { step_id: "s.code", stage_id: "s", type: "task", writes_code: true, workdir: work, result_path: join(dir, "result.md"), inputs_dir: inputs, resolve_branch: null };
+  const commit = Object.entries(files)
+    .map(([p, c]) => `          "${p}": "${c}"`)
+    .join("\n");
+  await writeFile(
+    join(inputs, "task.md"),
+    `T\n\n\`\`\`ginkgo-fixture\nsteps:\n  s.code:\n    - commit:\n        message: m\n        files:\n${commit}\n\`\`\`\n`,
+  );
+  const info = {
+    step_id: "s.code",
+    stage_id: "s",
+    type: "task",
+    writes_code: true,
+    workdir: work,
+    result_path: join(dir, "result.md"),
+    inputs_dir: inputs,
+    resolve_branch: null,
+  };
   return spawnSync(process.execPath, [MAIN, JSON.stringify(info)], { cwd: work, encoding: "utf8" });
 }
 

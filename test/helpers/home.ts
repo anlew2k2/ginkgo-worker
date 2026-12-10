@@ -28,7 +28,14 @@ export interface SettingsInput {
 export async function writeSettings(home: TempHome, input: SettingsInput, mode = 0o600): Promise<void> {
   const doc = {
     server: { url: input.url },
-    worker: { token: input.token, name: input.name ?? "test-worker", workspaces: input.workspaces ?? [], concurrencies: input.concurrencies ?? 1, providers: input.providers, mode: input.mode ?? "share" },
+    worker: {
+      token: input.token,
+      name: input.name ?? "test-worker",
+      workspaces: input.workspaces ?? [],
+      concurrencies: input.concurrencies ?? 1,
+      providers: input.providers,
+      mode: input.mode ?? "share",
+    },
   };
   await writeFile(home.settings, stringify(doc), { mode });
   await chmod(home.settings, mode);

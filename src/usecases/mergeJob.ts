@@ -13,7 +13,18 @@ import type { ConflictResult, MergeState, PendingStep, RunWorkspace } from "../c
 import { AttemptFailure, LeaseLost } from "../domain/failure.ts";
 import type { Logger } from "../lib/log.ts";
 import { retryTransient, type RetryPolicy } from "../lib/retry.ts";
-import { commitExists, commitParents, deleteRemoteBranch, mergedTree, mergeInto, mergeMessage, MergeFailedError, pushBranch, removeWorktree, treeOf } from "../services/git/repo.ts";
+import {
+  commitExists,
+  commitParents,
+  deleteRemoteBranch,
+  mergedTree,
+  mergeInto,
+  mergeMessage,
+  MergeFailedError,
+  pushBranch,
+  removeWorktree,
+  treeOf,
+} from "../services/git/repo.ts";
 import { fetchOrFail, isTransient, openCheckout, type RepoLocation } from "./gitAccess.ts";
 
 export interface MergeServer {
@@ -65,7 +76,10 @@ async function adoptableMerge(checkout: string, origin: string, state: MergeStat
 
 function diverged(branch: string, origin: string | null, state: MergeState): AttemptFailure {
   const where = origin === null ? "is missing on origin" : `is at ${origin} on origin`;
-  return new AttemptFailure("INTEGRATION_DIVERGED", `integration branch ${branch} ${where}; the server's integration head is ${state.integration_head}${state.pending_merge ? ` (pending merge ${state.pending_merge.head})` : ""}`);
+  return new AttemptFailure(
+    "INTEGRATION_DIVERGED",
+    `integration branch ${branch} ${where}; the server's integration head is ${state.integration_head}${state.pending_merge ? ` (pending merge ${state.pending_merge.head})` : ""}`,
+  );
 }
 
 /** Run merge rounds until nothing is pending or `maxSteps` steps were handled. Throws AttemptFailure or LeaseLost. */
@@ -125,7 +139,8 @@ async function mergeOne(input: MergeJobInput, checkout: string, step: PendingSte
   try {
     merged = await mergeInto(checkout, input.integrationDir, base, step.head_commit, mergeMessage(step.step_id));
   } catch (error) {
-    if (error instanceof MergeFailedError) throw new AttemptFailure("GIT", `merging ${step.step_id} failed: ${error.stderr.trim().slice(0, 500)}`, { cause: error });
+    if (error instanceof MergeFailedError)
+      throw new AttemptFailure("GIT", `merging ${step.step_id} failed: ${error.stderr.trim().slice(0, 500)}`, { cause: error });
     throw error;
   }
   if (merged === "conflict") {

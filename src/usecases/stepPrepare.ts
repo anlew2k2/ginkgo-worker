@@ -29,7 +29,9 @@ export async function loadStepWorkflow(ctx: WorkerContext, claim: Claim, step: C
   try {
     workflow = await loadWorkflow(ref, ctx.workflowsUrl, ctx.paths.workflows, ctx.fetchWorkflow);
   } catch (error) {
-    throw new AttemptFailure("HARNESS", `workflow ${ref.slug}/${ref.version} is unavailable: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new AttemptFailure("HARNESS", `workflow ${ref.slug}/${ref.version} is unavailable: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
   const stage = findStage(workflow.index, step.stage_id);
   if (!stage) throw new AttemptFailure("HARNESS", `stage ${step.stage_id} is not in workflow ${ref.slug}/${ref.version}`);
@@ -52,16 +54,38 @@ export async function writeInputs(ctx: WorkerContext, claim: Claim, dirs: Attemp
   await writeInput(dirs, "stage.md", workflow.files.get(stage.instruction) ?? "");
 }
 
-export async function prepareWorkdir(ctx: WorkerContext, claim: Claim, step: ClaimStep, dirs: AttemptDirs): Promise<Pick<PreparedStep, "workdir" | "worktree" | "git">> {
+export async function prepareWorkdir(
+  ctx: WorkerContext,
+  claim: Claim,
+  step: ClaimStep,
+  dirs: AttemptDirs,
+): Promise<Pick<PreparedStep, "workdir" | "worktree" | "git">> {
   const workspace = claim.run.workspace;
   const location = { workspaces: ctx.live().settings.worker.workspaces, reposDir: ctx.paths.repos };
   const retry = { delaysMs: ctx.timings.retryDelaysMs };
   const path = join(ctx.paths.worktrees, claim.attempt_id);
   if (step.writes_code) {
-    if (!workspace) throw new AttemptFailure("GIT", `step ${step.step_id} writes code, but the run has no workspace yet; a synthesis must return a workspace before code-writing steps run`);
+    if (!workspace)
+      throw new AttemptFailure(
+        "GIT",
+        `step ${step.step_id} writes code, but the run has no workspace yet; a synthesis must return a workspace before code-writing steps run`,
+      );
     if (!step.start_commit) throw new AttemptFailure("HARNESS", `code-writing step ${step.step_id} was claimed without a start_commit`);
-    const worktree = await prepareCodeWorktree({ workspace, runId: claim.run.run_id, stepId: step.step_id, startCommit: step.start_commit, resolveBranch: step.resolves?.branch ?? null, path, location, retry });
-    return { workdir: worktree.path, worktree, git: { mode: "write", stepBranch: stepBranchName(claim.run.run_id, step.step_id), startCommit: step.start_commit } };
+    const worktree = await prepareCodeWorktree({
+      workspace,
+      runId: claim.run.run_id,
+      stepId: step.step_id,
+      startCommit: step.start_commit,
+      resolveBranch: step.resolves?.branch ?? null,
+      path,
+      location,
+      retry,
+    });
+    return {
+      workdir: worktree.path,
+      worktree,
+      git: { mode: "write", stepBranch: stepBranchName(claim.run.run_id, step.step_id), startCommit: step.start_commit },
+    };
   }
   if (workspace) {
     const worktree = await prepareReadWorktree(workspace, path, location, retry);
@@ -101,7 +125,15 @@ export async function writePrompt(ctx: WorkerContext, claim: Claim, step: ClaimS
     workdir: prepared.workdir,
     workspaces: ctx.live().settings.worker.workspaces,
     git: prepared.git,
-    workspace: ws ? { repository: ws.repository, base_branch: ws.base_branch, base_commit: ws.base_commit, integration_branch: ws.integration_branch, integration_head: ws.integration_head } : null,
+    workspace: ws
+      ? {
+          repository: ws.repository,
+          base_branch: ws.base_branch,
+          base_commit: ws.base_commit,
+          integration_branch: ws.integration_branch,
+          integration_head: ws.integration_head,
+        }
+      : null,
     replansLeft: claim.limits.replans_left,
     maxPlanSteps: claim.limits.max_plan_steps,
     isLastStage: step.stage_index === step.stage_count - 1,

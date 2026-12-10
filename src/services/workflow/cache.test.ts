@@ -7,7 +7,8 @@ import { loadWorkflow, WorkflowUnavailable } from "./cache.ts";
 
 const FILES: Record<string, string> = {
   "README.md": "# W\n\nA workflow.\n",
-  "index.yaml": "actions: [ask]\nstages:\n  - id: s\n    instruction: stages/s.md\n    steps:\n      - {id: plan, type: plan, instruction: steps/plan.md}\n      - {id: synthesis, type: synthesis, instruction: steps/syn.md}\n",
+  "index.yaml":
+    "actions: [ask]\nstages:\n  - id: s\n    instruction: stages/s.md\n    steps:\n      - {id: plan, type: plan, instruction: steps/plan.md}\n      - {id: synthesis, type: synthesis, instruction: steps/syn.md}\n",
   "stages/s.md": "Stage.\n",
   "steps/plan.md": "Plan.\n",
   "steps/syn.md": "Synthesize.\n",
@@ -19,7 +20,7 @@ let dir: string;
 let fetched: string[];
 let files: Record<string, string>;
 const site: typeof fetch = async (input) => {
-  const url = String(input);
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   fetched.push(url);
   const path = url.replace("http://site/w/v1.0.0/", "");
   const body = files[decodeURIComponent(path)];
@@ -49,7 +50,10 @@ describe("workflow cache (WF18)", () => {
 
   it("does not cache a version whose hash differs from the run's", async () => {
     files["steps/plan.md"] = "Tampered.\n";
-    const error = await loadWorkflow(ref(), "http://site", dir, site).then(() => null, (e: unknown) => e);
+    const error = await loadWorkflow(ref(), "http://site", dir, site).then(
+      () => null,
+      (e: unknown) => e,
+    );
     expect(error).toBeInstanceOf(WorkflowUnavailable);
     expect(String(error)).toContain("but the run pinned");
     expect(await readdir(dir)).toEqual([]);

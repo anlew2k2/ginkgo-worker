@@ -9,7 +9,8 @@ Ginkgo v3 worker: an npm CLI run on contributors' machines. It pulls work from `
 | Install | `pnpm install --frozen-lockfile` (Node >= 24, pnpm 11) |
 | Run from source | `node src/cli/main.ts start` (Node type stripping; `GINKGO_HOME` defaults to `~/.ginkgo`) |
 | Build `dist/` | `pnpm build` |
-| Types / lint | `pnpm typecheck`, `pnpm lint` |
+| Types / lint | `pnpm typecheck`, `pnpm lint` (oxlint type-aware, `.oxlintrc.json`) |
+| Format | `pnpm format` (Prettier (`.prettierrc.json`, width 160), `.ts` files only); `pnpm format:check` in `check` |
 | Size cap (512 lines) / layering | `pnpm check:size`, `pnpm check:imports` |
 | Tests | `pnpm test` (unit, supervisor, Git with local bare origins, loop against a fake server) |
 | All local checks | `pnpm check` |

@@ -20,6 +20,7 @@ export function createAdapter(name: ProviderName, env: Record<string, string | u
     case "fixture":
       return createFixtureAdapter(env);
   }
+  throw new Error(`unknown provider ${String(name)}`);
 }
 
 export interface ProbedProvider {

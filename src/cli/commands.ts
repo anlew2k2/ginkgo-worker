@@ -5,7 +5,17 @@ import type { Logger } from "../lib/log.ts";
 import { createAdapter } from "../services/providers/registry.ts";
 import { DEFAULT_TIMINGS, type LiveConfig, type Timings, type WorkerContext } from "../usecases/context.ts";
 import { pullLoop } from "../usecases/pullLoop.ts";
-import { claimPidFile, readFingerprint, readPid, releasePidFile, reloadLive, startupChecks, startupCleanup, writeFingerprint, type StartupDeps } from "../usecases/startup.ts";
+import {
+  claimPidFile,
+  readFingerprint,
+  readPid,
+  releasePidFile,
+  reloadLive,
+  startupChecks,
+  startupCleanup,
+  writeFingerprint,
+  type StartupDeps,
+} from "../usecases/startup.ts";
 
 export interface CommandEnv {
   paths: Paths;
@@ -60,7 +70,13 @@ export async function applyCommand(env: CommandEnv): Promise<number> {
 export async function startCommand(env: CommandEnv): Promise<number> {
   const timings = env.timings ?? DEFAULT_TIMINGS;
   const signals = env.signals ?? process;
-  const deps: StartupDeps = { paths: env.paths, log: env.log, workerVersion: env.workerVersion, makeAdapter: (name) => createAdapter(name, env.env), ...(env.fetch ? { fetch: env.fetch } : {}) };
+  const deps: StartupDeps = {
+    paths: env.paths,
+    log: env.log,
+    workerVersion: env.workerVersion,
+    makeAdapter: (name) => createAdapter(name, env.env),
+    ...(env.fetch ? { fetch: env.fetch } : {}),
+  };
   let started;
   try {
     started = await startupChecks(deps);
@@ -81,7 +97,11 @@ export async function startCommand(env: CommandEnv): Promise<number> {
     reloadLive(live, deps).then(
       (next) => {
         live = next;
-        env.log.info("settings.reloaded", { concurrencies: next.settings.worker.concurrencies, providers: next.providers.map((p) => p.name), mode: next.settings.worker.mode });
+        env.log.info("settings.reloaded", {
+          concurrencies: next.settings.worker.concurrencies,
+          providers: next.providers.map((p) => p.name),
+          mode: next.settings.worker.mode,
+        });
       },
       (error: unknown) => env.log.error("settings.reload_refused", { error }),
     );
@@ -91,9 +111,23 @@ export async function startCommand(env: CommandEnv): Promise<number> {
   signals.on("SIGHUP", onHup);
   try {
     await writeFingerprint(env.paths, live.settings);
-    const ctx: WorkerContext = { api: started.api, paths: env.paths, live: () => live, workflowsUrl: started.workflowsUrl, timings, log: env.log, ...(env.fetch ? { fetchWorkflow: env.fetch } : {}) };
+    const ctx: WorkerContext = {
+      api: started.api,
+      paths: env.paths,
+      live: () => live,
+      workflowsUrl: started.workflowsUrl,
+      timings,
+      log: env.log,
+      ...(env.fetch ? { fetchWorkflow: env.fetch } : {}),
+    };
     await startupCleanup(env.paths, started.api, env.log, timings);
-    env.log.info("worker.started", { name: live.settings.worker.name, pid: process.pid, providers: live.providers.map((p) => p.name), concurrencies: live.settings.worker.concurrencies, mode: live.settings.worker.mode });
+    env.log.info("worker.started", {
+      name: live.settings.worker.name,
+      pid: process.pid,
+      providers: live.providers.map((p) => p.name),
+      concurrencies: live.settings.worker.concurrencies,
+      mode: live.settings.worker.mode,
+    });
     await pullLoop(ctx, shutdown.signal);
     return 0;
   } finally {

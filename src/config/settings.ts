@@ -48,7 +48,9 @@ export function decodeSettings(value: unknown): Settings {
     worker: {
       token: asString(worker.token, "worker.token", { min: 8, pattern: /^\S+$/ }),
       name: asString(worker.name, "worker.name", { min: 1, max: 128 }),
-      workspaces: (worker.workspaces === undefined ? [] : asArray(worker.workspaces, "worker.workspaces")).map((w, i) => resolve(expandHome(asString(w, `worker.workspaces[${i}]`, { min: 1 })))),
+      workspaces: (worker.workspaces === undefined ? [] : asArray(worker.workspaces, "worker.workspaces")).map((w, i) =>
+        resolve(expandHome(asString(w, `worker.workspaces[${i}]`, { min: 1 }))),
+      ),
       concurrencies: worker.concurrencies === undefined ? 1 : asInt(worker.concurrencies, "worker.concurrencies", { min: 1, max: 64 }),
       providers,
       mode: worker.mode === undefined ? "share" : asOneOf(worker.mode, "worker.mode", ["personal", "share"] as const),
@@ -69,7 +71,8 @@ export async function loadSettings(path: string): Promise<Settings> {
   } catch (error) {
     throw new SettingsError(`cannot read ${path}`, { cause: error });
   }
-  if (mode !== 0o600) throw new SettingsError(`${path} must have mode 0600 (it holds the worker token), but has ${mode.toString(8).padStart(4, "0")}; run: chmod 600 ${path}`);
+  if (mode !== 0o600)
+    throw new SettingsError(`${path} must have mode 0600 (it holds the worker token), but has ${mode.toString(8).padStart(4, "0")}; run: chmod 600 ${path}`);
   let value: unknown;
   const text = await readFile(path, "utf8").catch((error: unknown) => {
     throw new SettingsError(`cannot read ${path}`, { cause: error });

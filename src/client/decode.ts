@@ -36,9 +36,22 @@ const ATTEMPT_STATUSES = ["RUNNING", "DONE", "NO_OP", "NEEDS_HUMAN", "FAILED", "
 const STEP_STATUSES = ["PENDING", "READY", "RUNNING", "WAITING_FOR_HITL", "DONE", "NO_OP", "FAILED", "CANCELLED"] as const;
 const RUN_STATUSES = ["RUNNING", "WAITING_FOR_HITL", "CANCELLING", "DONE", "FAILED", "CANCELLED"] as const;
 const ERROR_CODES = [
-  "INVALID_REQUEST", "WORKFLOW_UNKNOWN", "UNAUTHORIZED", "NOT_FOUND", "INVALID_STATE", "LEASE_LOST", "ATTEMPT_CLOSED", "VERSION_CONFLICT",
-  "IDEMPOTENCY_CONFLICT", "INTEGRATION_HEAD_MISMATCH", "WORKSPACE_ALREADY_SET", "QUESTION_NOT_OPEN", "PAYLOAD_TOO_LARGE", "WORKFLOWS_UNAVAILABLE",
-  "SCHEMA_MISMATCH", "INTERNAL",
+  "INVALID_REQUEST",
+  "WORKFLOW_UNKNOWN",
+  "UNAUTHORIZED",
+  "NOT_FOUND",
+  "INVALID_STATE",
+  "LEASE_LOST",
+  "ATTEMPT_CLOSED",
+  "VERSION_CONFLICT",
+  "IDEMPOTENCY_CONFLICT",
+  "INTEGRATION_HEAD_MISMATCH",
+  "WORKSPACE_ALREADY_SET",
+  "QUESTION_NOT_OPEN",
+  "PAYLOAD_TOO_LARGE",
+  "WORKFLOWS_UNAVAILABLE",
+  "SCHEMA_MISMATCH",
+  "INTERNAL",
 ] as const;
 
 const SLUG = /^[a-z][a-z0-9-]{0,31}$/;
@@ -56,7 +69,11 @@ const nullable = <T>(v: unknown, decode: (x: unknown) => T): T | null => (v === 
 export function decodeMeta(value: unknown): Meta {
   const r = asRecord(value, "meta");
   const url = asString(r.workflows_url, "meta.workflows_url", { pattern: /^https?:\/\/\S+$/ });
-  return { api_version: asString(r.api_version, "meta.api_version", { pattern: /^[0-9]+\.[0-9]+$/ }), server_commit: asString(r.server_commit, "meta.server_commit"), workflows_url: url.replace(/\/+$/, "") };
+  return {
+    api_version: asString(r.api_version, "meta.api_version", { pattern: /^[0-9]+\.[0-9]+$/ }),
+    server_commit: asString(r.server_commit, "meta.server_commit"),
+    workflows_url: url.replace(/\/+$/, ""),
+  };
 }
 
 export function decodeWorkspace(value: unknown, path: string): Workspace {
@@ -76,12 +93,20 @@ function decodeRunWorkspace(value: unknown, path: string): RunWorkspace {
 
 export function decodeIntent(value: unknown, path = "intent"): Intent {
   const r = asRecord(value, path);
-  return { ...decodeWorkspace(r, path), step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }), recorded_at: asString(r.recorded_at, `${path}.recorded_at`) };
+  return {
+    ...decodeWorkspace(r, path),
+    step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }),
+    recorded_at: asString(r.recorded_at, `${path}.recorded_at`),
+  };
 }
 
 function decodePendingStep(value: unknown, path: string): PendingStep {
   const r = asRecord(value, path);
-  return { step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }), branch: asString(r.branch, `${path}.branch`, { pattern: ENGINE_BRANCH }), head_commit: sha(r.head_commit, `${path}.head_commit`) };
+  return {
+    step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }),
+    branch: asString(r.branch, `${path}.branch`, { pattern: ENGINE_BRANCH }),
+    head_commit: sha(r.head_commit, `${path}.head_commit`),
+  };
 }
 
 export function decodeMergeState(value: unknown, path = "merge"): MergeState {
@@ -91,7 +116,11 @@ export function decodeMergeState(value: unknown, path = "merge"): MergeState {
     integration_head: sha(r.integration_head, `${path}.integration_head`),
     pending_merge: nullable(pm, (v) => {
       const m = asRecord(v, `${path}.pending_merge`);
-      return { step_id: asString(m.step_id, `${path}.pending_merge.step_id`, { pattern: STEP_KEY }), head: sha(m.head, `${path}.pending_merge.head`), base: sha(m.base, `${path}.pending_merge.base`) };
+      return {
+        step_id: asString(m.step_id, `${path}.pending_merge.step_id`, { pattern: STEP_KEY }),
+        head: sha(m.head, `${path}.pending_merge.head`),
+        base: sha(m.base, `${path}.pending_merge.base`),
+      };
     }),
     pending: asArray(r.pending, `${path}.pending`).map((p, i) => decodePendingStep(p, `${path}.pending[${i}]`)),
   };
@@ -158,12 +187,18 @@ export function decodeClaim(value: unknown): Claim {
 
 export function decodeHeartbeat(value: unknown): Heartbeat {
   const r = asRecord(value, "heartbeat");
-  return { lease_expires_at: asString(r.lease_expires_at, "heartbeat.lease_expires_at"), cancel_requested: asBool(r.cancel_requested, "heartbeat.cancel_requested") };
+  return {
+    lease_expires_at: asString(r.lease_expires_at, "heartbeat.lease_expires_at"),
+    cancel_requested: asBool(r.cancel_requested, "heartbeat.cancel_requested"),
+  };
 }
 
 export function decodeConflict(value: unknown): ConflictResult {
   const r = asRecord(value, "conflict");
-  return { resolve_step_id: asString(r.resolve_step_id, "conflict.resolve_step_id", { pattern: STEP_KEY }), merge: decodeMergeState(r.merge, "conflict.merge") };
+  return {
+    resolve_step_id: asString(r.resolve_step_id, "conflict.resolve_step_id", { pattern: STEP_KEY }),
+    merge: decodeMergeState(r.merge, "conflict.merge"),
+  };
 }
 
 export function decodeAck(value: unknown): CompletionAck {

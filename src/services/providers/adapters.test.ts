@@ -8,7 +8,19 @@ import { createFixtureAdapter } from "./fixture.ts";
 import { probeProviders } from "./registry.ts";
 import type { LaunchInput } from "./types.ts";
 
-const capture = (extra: Partial<Capture>): Capture => ({ exitCode: 0, signal: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, stopped: null, groupExit: "CONFIRMED", spawnError: null, durationMs: 1, ...extra });
+const capture = (extra: Partial<Capture>): Capture => ({
+  exitCode: 0,
+  signal: null,
+  stdout: "",
+  stderr: "",
+  stdoutTruncated: false,
+  stderrTruncated: false,
+  stopped: null,
+  groupExit: "CONFIRMED",
+  spawnError: null,
+  durationMs: 1,
+  ...extra,
+});
 const input: LaunchInput = { promptPath: "/a/prompt.md", attemptDir: "/a", workdir: "/w", scratchDir: "/a/scratch", readableDirs: ["/a", "/ws"] };
 const env = { PATH: "/bin", HOME: "/h", GINKGO_HOME: "/secret", DATABASE_URL: "postgres://x", PGPASSWORD: "p" };
 
@@ -29,8 +41,15 @@ describe("provider adapters", () => {
       GIT_CONFIG_KEY_1: "push.default",
       GIT_CONFIG_VALUE_1: "nothing",
     });
-    const envelope = JSON.stringify({ is_error: false, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 }, modelUsage: { "claude-x": {} } });
-    expect(claude.parse(capture({ stdout: envelope }))).toEqual({ kind: "ok", usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 } });
+    const envelope = JSON.stringify({
+      is_error: false,
+      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 },
+      modelUsage: { "claude-x": {} },
+    });
+    expect(claude.parse(capture({ stdout: envelope }))).toEqual({
+      kind: "ok",
+      usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 },
+    });
     expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 401" }) }))).toMatchObject({ kind: "error" });
     expect(claude.parse(capture({ exitCode: 1, stderr: "boom" }))).toMatchObject({ kind: "error", detail: expect.stringContaining("exited with 1") });
   });
@@ -38,13 +57,25 @@ describe("provider adapters", () => {
   it("codex: sums usage over turns and treats turn.failed as a provider error", () => {
     const codex = createCodexAdapter(env);
     expect(codex.launch(input).args.at(-1)).toContain("/a/prompt.md");
-    const ok = [{ type: "thread.started", thread_id: "t" }, { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 9 } }, { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 1 } }].map((e) => JSON.stringify(e)).join("\n");
+    const ok = [
+      { type: "thread.started", thread_id: "t" },
+      { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 9 } },
+      { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 1 } },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n");
     expect(codex.parse(capture({ stdout: ok }))).toEqual({ kind: "ok", usage: { model: null, input_tokens: 70, output_tokens: 10, cached_tokens: 40 } });
-    expect(codex.parse(capture({ stdout: JSON.stringify({ type: "turn.failed", error: { message: "rate limit" } }) }))).toMatchObject({ kind: "error", detail: expect.stringContaining("rate limit") });
+    expect(codex.parse(capture({ stdout: JSON.stringify({ type: "turn.failed", error: { message: "rate limit" } }) }))).toMatchObject({
+      kind: "error",
+      detail: expect.stringContaining("rate limit"),
+    });
   });
 
   it("cursor and antigravity classify envelopes", () => {
-    expect(createCursorAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, usage: { inputTokens: 3, outputTokens: 2 } }) }))).toMatchObject({ kind: "ok", usage: { input_tokens: 3 } });
+    expect(createCursorAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, usage: { inputTokens: 3, outputTokens: 2 } }) }))).toMatchObject({
+      kind: "ok",
+      usage: { input_tokens: 3 },
+    });
     expect(createAntigravityAdapter(env).parse(capture({ stdout: JSON.stringify({ status: "ERROR" }) }))).toMatchObject({ kind: "error" });
   });
 

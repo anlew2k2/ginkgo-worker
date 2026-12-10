@@ -21,14 +21,16 @@
     "start": "node src/cli/main.ts start",
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "lint": "oxlint --deny-warnings src scripts test",
+    "lint": "oxlint --type-aware --deny-warnings",
     "check:size": "node scripts/check-size.ts",
     "check:imports": "node scripts/check-imports.ts",
     "test": "vitest run",
     "test:providers": "GINKGO_LIVE_PROVIDERS=1 vitest run --config vitest.providers.config.ts",
     "contract:sync": "node scripts/sync-contract.ts",
     "contract:types": "pnpm dlx --package=openapi-typescript@7.13.0 --package=typescript@5.9.3 openapi-typescript contracts/server-openapi.yaml -o src/client/generated/openapi.ts",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run check:size && pnpm run check:imports && pnpm run test"
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run check:size && pnpm run check:imports && pnpm run test",
+    "format": "prettier --write \"**/*.ts\"",
+    "format:check": "prettier --check \"**/*.ts\""
   },
   "dependencies": {
     "yaml": "2.9.1"
@@ -36,6 +38,8 @@
   "devDependencies": {
     "@types/node": "24.19.4",
     "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "prettier": "3.10.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

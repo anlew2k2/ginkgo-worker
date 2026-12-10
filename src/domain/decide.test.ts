@@ -4,7 +4,14 @@ import { graphProblems, type GraphContext } from "./graph.ts";
 import type { PlanNode } from "./result.ts";
 
 const node = (id: string, extra: Partial<PlanNode> = {}): PlanNode => ({ id, content: `Do ${id}`, depends_on: [], writes_code: false, actions: [], ...extra });
-const graph: GraphContext = { declared: ["plan", "lint", "synthesis"], synthesisId: "synthesis", existing: [], catalogue: new Set(["review-diff", "ask-human"]), maxNodes: 4, workspaceAvailable: true };
+const graph: GraphContext = {
+  declared: ["plan", "lint", "synthesis"],
+  synthesisId: "synthesis",
+  existing: [],
+  catalogue: new Set(["review-diff", "ask-human"]),
+  maxNodes: 4,
+  workspaceAvailable: true,
+};
 
 describe("graphProblems", () => {
   it("accepts a valid graph with dependencies on declared steps and other nodes", () => {
@@ -48,7 +55,9 @@ describe("decide", () => {
   it("rejects fields a step type may not return", () => {
     expect(() => decide({ outcome: "DONE", stage_result: "PASS" }, ctx("plan"))).toThrow("must not return stage_result");
     expect(() => decide({ outcome: "DONE", nodes: [node("a")] }, ctx("task"))).toThrow("must not return nodes");
-    expect(() => decide({ outcome: "DONE", workspace: { repository: "r", base_branch: "m", integration_branch: "f" } }, ctx("resolve"))).toThrow("only a synthesis");
+    expect(() => decide({ outcome: "DONE", workspace: { repository: "r", base_branch: "m", integration_branch: "f" } }, ctx("resolve"))).toThrow(
+      "only a synthesis",
+    );
     expect(() => decide({ outcome: "NO_OP", nodes: [node("a")] }, ctx("plan"))).toThrow("must not carry nodes");
   });
 
@@ -73,7 +82,12 @@ describe("decide", () => {
 
   it("ignores a workspace equal to the run's and rejects a different one", () => {
     const runWorkspace = { repository: "r", base_branch: "main", integration_branch: "feature/x" };
-    expect(decide({ outcome: "DONE", stage_result: "PASS", workspace: runWorkspace }, ctx("synthesis", { runWorkspace }))).toEqual({ outcome: "DONE", stage_result: "PASS" });
-    expect(() => decide({ outcome: "DONE", stage_result: "PASS", workspace: { ...runWorkspace, integration_branch: "other" } }, ctx("synthesis", { runWorkspace }))).toThrow("already has a workspace");
+    expect(decide({ outcome: "DONE", stage_result: "PASS", workspace: runWorkspace }, ctx("synthesis", { runWorkspace }))).toEqual({
+      outcome: "DONE",
+      stage_result: "PASS",
+    });
+    expect(() =>
+      decide({ outcome: "DONE", stage_result: "PASS", workspace: { ...runWorkspace, integration_branch: "other" } }, ctx("synthesis", { runWorkspace })),
+    ).toThrow("already has a workspace");
   });
 });

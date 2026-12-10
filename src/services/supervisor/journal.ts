@@ -35,7 +35,11 @@ export function decodeEntry(value: unknown): JournalEntry {
   return {
     key: asString(r.key, "journal.key", { pattern: SAFE_KEY }),
     label: asString(r.label, "journal.label"),
-    group: { pid: asInt(g.pid, "journal.group.pid", { min: 2 }), pgid: asInt(g.pgid, "journal.group.pgid", { min: 2 }), start: asString(g.start, "journal.group.start", { min: 1 }) },
+    group: {
+      pid: asInt(g.pid, "journal.group.pid", { min: 2 }),
+      pgid: asInt(g.pgid, "journal.group.pgid", { min: 2 }),
+      start: asString(g.start, "journal.group.start", { min: 1 }),
+    },
     started_at: asString(r.started_at, "journal.started_at"),
   };
 }

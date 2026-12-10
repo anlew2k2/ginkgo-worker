@@ -9,7 +9,13 @@ const BASE = "2".repeat(40);
 const START = "3".repeat(40);
 const CONFLICTED = "4".repeat(40);
 
-const workspace = { repository: "git@example.com:acme/app.git", base_branch: "main", base_commit: BASE, integration_branch: "feature/login", integration_head: HEAD };
+const workspace = {
+  repository: "git@example.com:acme/app.git",
+  base_branch: "main",
+  base_commit: BASE,
+  integration_branch: "feature/login",
+  integration_head: HEAD,
+};
 
 function context(extra: Partial<PromptContext>): PromptContext {
   return {
@@ -66,7 +72,17 @@ describe("prompt assembly", () => {
   });
 
   it("synthesis of the last stage with a workspace", async () => {
-    const text = await assemblePrompt(context({ stepType: "synthesis", stepId: "deliver.synthesis", stageId: "deliver", git: { mode: "read", integrationHead: HEAD }, workspace, isLastStage: true, instruction: "Summarize the delivery." }));
+    const text = await assemblePrompt(
+      context({
+        stepType: "synthesis",
+        stepId: "deliver.synthesis",
+        stageId: "deliver",
+        git: { mode: "read", integrationHead: HEAD },
+        workspace,
+        isLastStage: true,
+        instruction: "Summarize the delivery.",
+      }),
+    );
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "synthesis-last.md"));
   });
 
@@ -78,7 +94,14 @@ describe("prompt assembly", () => {
 
   it("resolve step", async () => {
     const text = await assemblePrompt(
-      context({ stepType: "resolve", stepId: "implement.api.resolve-1", git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api.resolve-1", startCommit: HEAD }, workspace, resolve: { stepId: "implement.api", branch: "ginkgo/run-1/implement.api", head: CONFLICTED }, instruction: null }),
+      context({
+        stepType: "resolve",
+        stepId: "implement.api.resolve-1",
+        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api.resolve-1", startCommit: HEAD },
+        workspace,
+        resolve: { stepId: "implement.api", branch: "ginkgo/run-1/implement.api", head: CONFLICTED },
+        instruction: null,
+      }),
     );
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "resolve.md"));
   });

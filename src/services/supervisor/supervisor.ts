@@ -74,14 +74,30 @@ function delay(ms: number): Promise<null> {
 }
 
 function emptyCapture(spawnError: string, startedAt: number): Capture {
-  return { exitCode: null, signal: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, stopped: null, groupExit: "CONFIRMED", spawnError, durationMs: Date.now() - startedAt };
+  return {
+    exitCode: null,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    stopped: null,
+    groupExit: "CONFIRMED",
+    spawnError,
+    durationMs: Date.now() - startedAt,
+  };
 }
 
 /** Run one provider process to completion under supervision. Never throws for provider failures. */
 export async function runSupervised(spec: SupervisedSpec, options: SupervisorOptions): Promise<Capture> {
   const startedAt = Date.now();
   if (options.signal?.aborted) return { ...emptyCapture("aborted before start", startedAt), stopped: "aborted" };
-  const child = spawn("/bin/sh", ["-c", GATE, spec.executable, ...spec.args], { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn("/bin/sh", ["-c", GATE, spec.executable, ...spec.args], {
+    cwd: spec.cwd,
+    env: spec.env,
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   const stdout = new Bounded(options.stdoutCap);
   const stderr = new Bounded(options.stderrCap);
   child.stdout?.on("data", (chunk: Buffer) => stdout.add(chunk));

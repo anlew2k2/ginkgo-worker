@@ -59,8 +59,10 @@ export function graphProblems(nodes: readonly PlanNode[], ctx: GraphContext): st
     if (node.id === "lock") problems.push("node id lock is reserved");
     else if (isSynthesisId(node.id, ctx.synthesisId)) problems.push(`node id ${node.id} is reserved for the stage synthesis and its replans`);
     else if (taken.has(node.id)) problems.push(`node id ${node.id} collides with an existing step of the stage`);
-    for (const action of node.actions) if (!ctx.catalogue.has(action)) problems.push(`node ${node.id} uses action ${action}, which is not in this workflow version's catalogue`);
-    if (node.writes_code && !ctx.workspaceAvailable) problems.push(`node ${node.id} writes code, but the run has no workspace yet (a synthesis must return one first)`);
+    for (const action of node.actions)
+      if (!ctx.catalogue.has(action)) problems.push(`node ${node.id} uses action ${action}, which is not in this workflow version's catalogue`);
+    if (node.writes_code && !ctx.workspaceAvailable)
+      problems.push(`node ${node.id} writes code, but the run has no workspace yet (a synthesis must return one first)`);
   }
   const dependable = new Set([...ctx.declared, ...ctx.existing, ...seen].filter((id) => !isSynthesisId(id, ctx.synthesisId)));
   for (const node of nodes) {

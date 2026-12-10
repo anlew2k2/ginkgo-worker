@@ -83,9 +83,21 @@ export class FakeEngine {
     const stage = this.stage();
     for (const def of stage.steps) {
       this.steps.push({
-        key: `${stage.id}.${def.id}`, stage: stage.id, local: def.id, type: def.type, source: "DECLARED", instruction_step_id: def.id,
-        depends_on: (def.depends_on ?? []).map((d) => `${stage.id}.${d}`), writes_code: def.writes_code ?? false, actions: def.actions ?? [],
-        content: null, status: "PENDING", start_commit: null, resolves: null, result_md: null, attempts: [],
+        key: `${stage.id}.${def.id}`,
+        stage: stage.id,
+        local: def.id,
+        type: def.type,
+        source: "DECLARED",
+        instruction_step_id: def.id,
+        depends_on: (def.depends_on ?? []).map((d) => `${stage.id}.${d}`),
+        writes_code: def.writes_code ?? false,
+        actions: def.actions ?? [],
+        content: null,
+        status: "PENDING",
+        start_commit: null,
+        resolves: null,
+        result_md: null,
+        attempts: [],
       });
     }
     this.readiness();
@@ -117,11 +129,19 @@ export class FakeEngine {
   }
 
   private inputsFor(step: EngineStep): S["ClaimInput"][] {
-    const inputs: S["ClaimInput"][] = [{ name: "task.md", ref: "task" }, { name: "transcript.md", ref: "transcript" }];
+    const inputs: S["ClaimInput"][] = [
+      { name: "task.md", ref: "task" },
+      { name: "transcript.md", ref: "transcript" },
+    ];
     for (const [stage] of this.stageResults) inputs.push({ name: `stages/${stage}.md`, ref: `stages/${stage}` });
     const plan = this.steps.find((s) => s.stage === step.stage && s.type === "plan" && s.status === "DONE");
     if (plan && step.type !== "plan") inputs.push({ name: "plan.md", ref: "plan" });
-    const deps = step.type === "synthesis" ? this.steps.filter((s) => s.stage === step.stage && s.key !== step.key && (s.status === "DONE" || s.status === "NO_OP")).map((s) => s.key) : step.resolves ? [step.resolves.step_id] : step.depends_on;
+    const deps =
+      step.type === "synthesis"
+        ? this.steps.filter((s) => s.stage === step.stage && s.key !== step.key && (s.status === "DONE" || s.status === "NO_OP")).map((s) => s.key)
+        : step.resolves
+          ? [step.resolves.step_id]
+          : step.depends_on;
     for (const d of deps) inputs.push({ name: `deps/${d}.md`, ref: `deps/${d}` });
     inputs.push({ name: "attempts.md", ref: "attempts" });
     return inputs;
@@ -130,7 +150,11 @@ export class FakeEngine {
   private runClaim(): S["ClaimRun"] {
     const head = this.merge?.integrationHead;
     return {
-      run_id: this.runId, task_id: this.taskId, workflow_slug: this.workflow.slug, workflow_version: this.workflow.version, workflow_hash: this.workflow.hash,
+      run_id: this.runId,
+      task_id: this.taskId,
+      workflow_slug: this.workflow.slug,
+      workflow_version: this.workflow.version,
+      workflow_hash: this.workflow.hash,
       workspace: this.workspace && head ? { ...this.workspace, integration_head: head } : null,
       intent: this.workspace ? null : this.intent,
     };
@@ -140,7 +164,11 @@ export class FakeEngine {
     if (this.status !== "RUNNING") return null;
     const id = `0193f000-0000-7000-8000-${String(++this.attemptSeq).padStart(12, "0")}`;
     const lease = new Date(Date.now() + 300_000).toISOString();
-    const limits = { max_plan_steps: this.limits.max_plan_steps, replans_left: this.limits.max_replans, step_timeout_minutes: this.limits.step_timeout_minutes };
+    const limits = {
+      max_plan_steps: this.limits.max_plan_steps,
+      replans_left: this.limits.max_replans,
+      step_timeout_minutes: this.limits.step_timeout_minutes,
+    };
     const merge = this.merge?.state();
     if (merge && merge.pending.length > 0 && !this.mergeRunning) {
       this.mergeRunning = true;
@@ -157,13 +185,29 @@ export class FakeEngine {
     const inputs = this.inputsFor(step);
     this.attempts.set(id, { id, kind: "STEP", step: step.key, inputs });
     return {
-      attempt_id: id, kind: "STEP", lease_expires_at: lease, run: this.runClaim(),
+      attempt_id: id,
+      kind: "STEP",
+      lease_expires_at: lease,
+      run: this.runClaim(),
       step: {
-        step_id: step.key, stage_id: step.stage, stage_index: this.stageIndex, stage_count: this.stages.length, local_id: step.local, type: step.type, source: step.source,
-        instruction_step_id: step.instruction_step_id, depends_on: step.depends_on, writes_code: step.writes_code, actions: step.actions, content: step.content,
-        start_commit: step.writes_code ? step.start_commit : null, resolves: step.resolves,
+        step_id: step.key,
+        stage_id: step.stage,
+        stage_index: this.stageIndex,
+        stage_count: this.stages.length,
+        local_id: step.local,
+        type: step.type,
+        source: step.source,
+        instruction_step_id: step.instruction_step_id,
+        depends_on: step.depends_on,
+        writes_code: step.writes_code,
+        actions: step.actions,
+        content: step.content,
+        start_commit: step.writes_code ? step.start_commit : null,
+        resolves: step.resolves,
       },
-      limits, inputs, merge: null,
+      limits,
+      inputs,
+      merge: null,
     };
   }
 
@@ -194,9 +238,21 @@ export class FakeEngine {
     const branch = this.merge?.steps.get(stepKey);
     if (!branch) throw new Error("no merge state");
     const resolve: EngineStep = {
-      key: resolveKey, stage: conflicted.stage, local: resolveKey.slice(conflicted.stage.length + 1), type: "resolve", source: "RESOLVE", instruction_step_id: null,
-      depends_on: [], writes_code: true, actions: [], content: null, status: "PENDING", start_commit: null,
-      resolves: { step_id: stepKey, branch: branch.branch, head_commit: branch.head_commit }, result_md: null, attempts: [],
+      key: resolveKey,
+      stage: conflicted.stage,
+      local: resolveKey.slice(conflicted.stage.length + 1),
+      type: "resolve",
+      source: "RESOLVE",
+      instruction_step_id: null,
+      depends_on: [],
+      writes_code: true,
+      actions: [],
+      content: null,
+      status: "PENDING",
+      start_commit: null,
+      resolves: { step_id: stepKey, branch: branch.branch, head_commit: branch.head_commit },
+      result_md: null,
+      attempts: [],
     };
     this.steps.push(resolve);
     for (const s of this.steps) if (s.status === "PENDING" && s.depends_on.includes(stepKey)) s.depends_on.push(resolveKey);
@@ -250,9 +306,21 @@ export class FakeEngine {
     }
     for (const node of body.nodes ?? []) {
       this.steps.push({
-        key: `${step.stage}.${node.id}`, stage: step.stage, local: node.id, type: "task", source: step.type === "plan" ? "PLAN" : "REPLAN", instruction_step_id: null,
-        depends_on: (node.depends_on ?? []).map((d) => `${step.stage}.${d}`), writes_code: node.writes_code ?? false, actions: node.actions ?? [],
-        content: node.content, status: "PENDING", start_commit: null, resolves: null, result_md: null, attempts: [],
+        key: `${step.stage}.${node.id}`,
+        stage: step.stage,
+        local: node.id,
+        type: "task",
+        source: step.type === "plan" ? "PLAN" : "REPLAN",
+        instruction_step_id: null,
+        depends_on: (node.depends_on ?? []).map((d) => `${step.stage}.${d}`),
+        writes_code: node.writes_code ?? false,
+        actions: node.actions ?? [],
+        content: node.content,
+        status: "PENDING",
+        start_commit: null,
+        resolves: null,
+        result_md: null,
+        attempts: [],
       });
     }
     if (step.type === "synthesis" && (body.stage_result || body.outcome === "NO_OP")) {

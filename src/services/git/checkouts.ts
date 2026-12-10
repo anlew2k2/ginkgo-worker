@@ -64,7 +64,10 @@ async function originOf(dir: string): Promise<string | null> {
 
 /** Comparable form of a remote URL: no trailing slash or `.git`. */
 export function normalizeRemote(url: string): string {
-  return url.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  return url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "");
 }
 
 export function unsafeRepositoryUrl(url: string): boolean {

@@ -60,7 +60,10 @@ function decodeNode(value: unknown, path: string): PlanNode {
   return {
     id: asString(r.id, `${path}.id`, { pattern: NODE_ID }),
     content: asString(r.content, `${path}.content`, { min: 1, max: MAX_NODE_CONTENT }),
-    depends_on: r.depends_on === undefined ? [] : asArray(r.depends_on, `${path}.depends_on`).map((d, i) => asString(d, `${path}.depends_on[${i}]`, { pattern: LOCAL_REF })),
+    depends_on:
+      r.depends_on === undefined
+        ? []
+        : asArray(r.depends_on, `${path}.depends_on`).map((d, i) => asString(d, `${path}.depends_on[${i}]`, { pattern: LOCAL_REF })),
     writes_code: r.writes_code === undefined ? false : asBool(r.writes_code, `${path}.writes_code`),
     actions: r.actions === undefined ? [] : asArray(r.actions, `${path}.actions`).map((a, i) => asString(a, `${path}.actions[${i}]`, { pattern: ACTION_ID })),
   };
@@ -83,7 +86,8 @@ export function decodeDecision(value: unknown): AgentDecision {
   onlyKeys(r, "result", DECISION_KEYS);
   const decision: AgentDecision = { outcome: asOneOf(r.outcome, "result.outcome", AGENT_OUTCOMES) };
   if (r.nodes !== undefined && r.nodes !== null) decision.nodes = asArray(r.nodes, "result.nodes").map((n, i) => decodeNode(n, `result.nodes[${i}]`));
-  if (r.stage_result !== undefined && r.stage_result !== null) decision.stage_result = asOneOf(r.stage_result, "result.stage_result", ["PASS", "NO_OP"] as const);
+  if (r.stage_result !== undefined && r.stage_result !== null)
+    decision.stage_result = asOneOf(r.stage_result, "result.stage_result", ["PASS", "NO_OP"] as const);
   if (r.workspace !== undefined && r.workspace !== null) decision.workspace = decodeWorkspaceRequest(r.workspace);
   return decision;
 }
@@ -96,7 +100,9 @@ export function parseResultMarkdown(text: string): ParsedResult {
   try {
     value = JSON.parse(match[1]);
   } catch (error) {
-    throw new InvalidResult(`the JSON block at the end of result.md is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new InvalidResult(`the JSON block at the end of result.md is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
   if (!isRecord(value)) throw new InvalidResult("the JSON block at the end of result.md is not a JSON object");
   try {

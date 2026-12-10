@@ -14,7 +14,8 @@ export function isTransient(error: unknown): boolean {
 }
 
 function noAccess(error: unknown, what: string): never {
-  if (isAccessDenied(error)) throw new AttemptFailure("NO_ACCESS", `${what}: ${error instanceof GitError ? error.stderr.trim().slice(0, 500) : String(error)}`, { cause: error });
+  if (isAccessDenied(error))
+    throw new AttemptFailure("NO_ACCESS", `${what}: ${error instanceof GitError ? error.stderr.trim().slice(0, 500) : String(error)}`, { cause: error });
   if (error instanceof AttemptFailure) throw error;
   throw new AttemptFailure("GIT", `${what}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 }

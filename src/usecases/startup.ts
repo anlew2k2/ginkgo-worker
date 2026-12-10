@@ -43,7 +43,8 @@ async function usableProviders(settings: Settings, deps: StartupDeps): Promise<P
   const report = await probeProviders(settings.worker.providers, deps.makeAdapter);
   for (const p of report.usable) deps.log.info("provider.usable", { provider: p.adapter.name, version: p.version });
   for (const p of report.unusable) deps.log.warn("provider.unusable", { provider: p.name, reason: p.reason });
-  if (report.usable.length === 0) throw new StartupError(`no provider in worker.providers is usable on this machine (${report.unusable.map((u) => `${u.name}: ${u.reason}`).join("; ")})`);
+  if (report.usable.length === 0)
+    throw new StartupError(`no provider in worker.providers is usable on this machine (${report.unusable.map((u) => `${u.name}: ${u.reason}`).join("; ")})`);
   return report.usable.map((p) => p.adapter);
 }
 
@@ -53,7 +54,12 @@ export async function startupChecks(deps: StartupDeps): Promise<Started> {
     throw new StartupError(error instanceof Error ? error.message : String(error), { cause: error });
   });
   const providers = await usableProviders(settings, deps);
-  const api = new WorkerApi({ baseUrl: settings.server.url, token: settings.worker.token, workerVersion: deps.workerVersion, ...(deps.fetch ? { fetch: deps.fetch } : {}) });
+  const api = new WorkerApi({
+    baseUrl: settings.server.url,
+    token: settings.worker.token,
+    workerVersion: deps.workerVersion,
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+  });
   const meta = await api.meta().catch((error: unknown) => {
     throw new StartupError(`GET ${settings.server.url}/api/v1/meta failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   });
@@ -92,10 +98,16 @@ export async function releasePidFile(path: string): Promise<void> {
 /** G8 and K26: stop leftover provider groups, fail attempts still leased, prune old local data. */
 export async function startupCleanup(paths: Paths, api: Pick<ServerApi, "complete">, log: Logger, timings: Timings): Promise<void> {
   const reaped = await reapJournal(paths.journal, timings.stopGraceMs);
-  for (const group of reaped.groups) log.info("startup.provider_group", { attempt_id: group.key, provider: group.label, result: group.result, group_exit: group.groupExit });
+  for (const group of reaped.groups)
+    log.info("startup.provider_group", { attempt_id: group.key, provider: group.label, result: group.result, group_exit: group.groupExit });
   for (const lease of await listLeases(paths.leases)) {
     if (lease.kind === "STEP") {
-      const body = { outcome: "FAILED" as const, failure: { cause: "HARNESS" as const, detail: "the worker restarted while the attempt ran" }, workflow_version: lease.workflow_version, result_md: "" };
+      const body = {
+        outcome: "FAILED" as const,
+        failure: { cause: "HARNESS" as const, detail: "the worker restarted while the attempt ran" },
+        workflow_version: lease.workflow_version,
+        result_md: "",
+      };
       await api.complete(lease.attempt_id, body).then(
         () => log.info("startup.attempt_failed", { attempt_id: lease.attempt_id }),
         (error: unknown) => log.warn("startup.attempt_complete_failed", { attempt_id: lease.attempt_id, error }),
@@ -138,7 +150,10 @@ export async function readFingerprint(path: string): Promise<{ pid: number; fing
   const text = await readIfExists(path);
   if (text === null) return null;
   const r = asRecord(JSON.parse(text), "fingerprint");
-  return { pid: Number(r.pid), fingerprint: { "server.url": asString(r["server.url"], "server.url"), "worker.token": asString(r["worker.token"], "worker.token") } };
+  return {
+    pid: Number(r.pid),
+    fingerprint: { "server.url": asString(r["server.url"], "server.url"), "worker.token": asString(r["worker.token"], "worker.token") },
+  };
 }
 
 /** SIGHUP (W6): reload reloadable keys; refuse restart-only changes and keep the running config on any error. */

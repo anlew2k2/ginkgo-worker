@@ -35,7 +35,9 @@ const BLOCK = /```ginkgo-fixture[ \t]*\r?\n([\s\S]*?)\r?\n```/;
 
 function decodeEntry(value: unknown, path: string): FixtureEntry {
   const r = asRecord(value, path);
-  const entry: FixtureEntry = { outcome: r.outcome === undefined ? "DONE" : asOneOf(r.outcome, `${path}.outcome`, ["DONE", "NO_OP", "NEEDS_HUMAN", "FAILED"] as const) };
+  const entry: FixtureEntry = {
+    outcome: r.outcome === undefined ? "DONE" : asOneOf(r.outcome, `${path}.outcome`, ["DONE", "NO_OP", "NEEDS_HUMAN", "FAILED"] as const),
+  };
   if (r.result_md !== undefined) entry.result_md = asString(r.result_md, `${path}.result_md`);
   if (r.nodes !== undefined) entry.nodes = asArray(r.nodes, `${path}.nodes`);
   if (r.stage_result !== undefined) entry.stage_result = asOneOf(r.stage_result, `${path}.stage_result`, ["PASS", "NO_OP"] as const);

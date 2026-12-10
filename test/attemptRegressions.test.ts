@@ -19,7 +19,10 @@ beforeEach(async () => {
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
 async function failure(path: string): Promise<AttemptFailure> {
-  const error = await readResult({ result: path }).then(() => null, (e: unknown) => e);
+  const error = await readResult({ result: path }).then(
+    () => null,
+    (e: unknown) => e,
+  );
   if (!(error instanceof AttemptFailure)) throw new Error(`expected AttemptFailure, got ${String(error)}`);
   return error;
 }
@@ -32,7 +35,11 @@ function aborted(reason: unknown): AbortSignal {
 
 function heartbeatWith(reply: () => Promise<HeartbeatBody>) {
   const controller = new AbortController();
-  const hb = startHeartbeat({ api: { heartbeat: reply }, timings: { ...DEFAULT_TIMINGS, heartbeatMs: 3_600_000, retryDelaysMs: [5, 5] }, log: silentLogger }, "a1", controller);
+  const hb = startHeartbeat(
+    { api: { heartbeat: reply }, timings: { ...DEFAULT_TIMINGS, heartbeatMs: 3_600_000, retryDelaysMs: [5, 5] }, log: silentLogger },
+    "a1",
+    controller,
+  );
   return { hb, controller };
 }
 

@@ -37,7 +37,11 @@ export interface Heartbeat {
   now(): Promise<void>;
 }
 
-export function startHeartbeat(ctx: { api: Pick<ServerApi, "heartbeat">; timings: Timings; log: Logger }, attemptId: string, controller: AbortController): Heartbeat {
+export function startHeartbeat(
+  ctx: { api: Pick<ServerApi, "heartbeat">; timings: Timings; log: Logger },
+  attemptId: string,
+  controller: AbortController,
+): Heartbeat {
   let lastOk = Date.now();
   const beat = async (): Promise<void> => {
     try {
@@ -60,14 +64,20 @@ export function startHeartbeat(ctx: { api: Pick<ServerApi, "heartbeat">; timings
       if (controller.signal.aborted) throw controller.signal.reason;
       let result;
       try {
-        result = await retryTransient(() => ctx.api.heartbeat(attemptId), (e) => e instanceof TransportError, { delaysMs: ctx.timings.retryDelaysMs, signal: controller.signal });
+        result = await retryTransient(
+          () => ctx.api.heartbeat(attemptId),
+          (e) => e instanceof TransportError,
+          { delaysMs: ctx.timings.retryDelaysMs, signal: controller.signal },
+        );
       } catch (error) {
         if (isLeaseLost(error)) {
           const lost = new LeaseLost({ cause: error });
           controller.abort(lost);
           throw lost;
         }
-        throw new AttemptFailure("HARNESS", `the lease could not be confirmed before pushing: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        throw new AttemptFailure("HARNESS", `the lease could not be confirmed before pushing: ${error instanceof Error ? error.message : String(error)}`, {
+          cause: error,
+        });
       }
       lastOk = Date.now();
       if (result.cancel_requested) {
@@ -85,7 +95,8 @@ export function completionForError(error: unknown, signal: AbortSignal): JobResu
   const reason: unknown = stop ? signal.reason : error;
   if (reason instanceof LeaseLost || isLeaseLost(reason)) return null;
   if (reason instanceof CancelRequested) return { outcome: "CANCELLED", result_md: "" };
-  if (reason instanceof ShutdownRequested) return { outcome: "FAILED", failure: { cause: "HARNESS", detail: "the worker was stopped while the attempt ran" }, result_md: "" };
+  if (reason instanceof ShutdownRequested)
+    return { outcome: "FAILED", failure: { cause: "HARNESS", detail: "the worker was stopped while the attempt ran" }, result_md: "" };
   if (reason instanceof AttemptFailure) return { outcome: "FAILED", failure: { cause: reason.failureCause, detail: reason.detail }, result_md: "" };
   const message = reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason);
   return { outcome: "FAILED", failure: { cause: "HARNESS", detail: `worker error: ${message}`.slice(0, 4_000) }, result_md: "" };
@@ -95,7 +106,10 @@ function oversize(result: Completion): Completion {
   const bytes = completionBytes(result);
   return {
     outcome: "FAILED",
-    failure: { cause: "INVALID_OUTPUT", detail: `the result is ${bytes} bytes, over the 4 MiB limit of complete; keep result.md short (aim under 64 KiB) and point to commits, branches or links for large output` },
+    failure: {
+      cause: "INVALID_OUTPUT",
+      detail: `the result is ${bytes} bytes, over the 4 MiB limit of complete; keep result.md short (aim under 64 KiB) and point to commits, branches or links for large output`,
+    },
     ...(result.usage ? { usage: result.usage } : {}),
     workflow_version: result.workflow_version,
     result_md: "",
@@ -103,7 +117,11 @@ function oversize(result: Completion): Completion {
 }
 
 async function send(ctx: WorkerContext, attemptId: string, body: Completion): Promise<void> {
-  await retryTransient(() => ctx.api.complete(attemptId, body), (e) => e instanceof TransportError, { delaysMs: ctx.timings.retryDelaysMs });
+  await retryTransient(
+    () => ctx.api.complete(attemptId, body),
+    (e) => e instanceof TransportError,
+    { delaysMs: ctx.timings.retryDelaysMs },
+  );
 }
 
 /** Send `complete`; a 400/409/413 rejection becomes FAILED/INVALID_OUTPUT with the server's reason. */
@@ -143,7 +161,13 @@ export async function runAttempt(ctx: WorkerContext, claim: Claim, shutdown: Abo
   const handle: AttemptHandle = { attemptId, signal: controller.signal, heartbeatNow: () => heartbeat.now() };
   ctx.log.info("attempt.claimed", { attempt_id: attemptId, kind: claim.kind, step_id: claim.step?.step_id, run_id: claim.run.run_id });
   try {
-    await recordLease(ctx.paths.leases, { attempt_id: attemptId, kind: claim.kind, step_id: claim.step?.step_id ?? null, workflow_version: claim.run.workflow_version, claimed_at: new Date().toISOString() });
+    await recordLease(ctx.paths.leases, {
+      attempt_id: attemptId,
+      kind: claim.kind,
+      step_id: claim.step?.step_id ?? null,
+      workflow_version: claim.run.workflow_version,
+      claimed_at: new Date().toISOString(),
+    });
     let result: JobResult | null;
     try {
       result = claim.kind === "STEP" ? await runStepJob(ctx, claim, handle) : await runMergeAttempt(ctx, claim, handle);

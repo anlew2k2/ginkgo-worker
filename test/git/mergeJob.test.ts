@@ -43,7 +43,10 @@ function job(extra: Partial<MergeJobInput> = {}): Promise<unknown> {
 }
 
 async function failure(promise: Promise<unknown>): Promise<AttemptFailure> {
-  const error = await promise.then(() => null, (e: unknown) => e);
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
   if (!(error instanceof AttemptFailure)) throw new Error(`expected AttemptFailure, got ${String(error)}`);
   return error;
 }

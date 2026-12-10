@@ -33,7 +33,10 @@ function input(extra: Partial<IntegrationInput> = {}): IntegrationInput {
 }
 
 async function failure(promise: Promise<unknown>): Promise<AttemptFailure> {
-  const error = await promise.then(() => null, (e: unknown) => e);
+  const error = await promise.then(
+    () => null,
+    (e: unknown) => e,
+  );
   if (!(error instanceof AttemptFailure)) throw new Error(`expected AttemptFailure, got ${String(error)}`);
   return error;
 }
@@ -48,7 +51,9 @@ describe("integration branch (G1)", () => {
 
   it("uses an explicit base_commit that is an ancestor of the base branch", async () => {
     const tip = await pushCommit(fx, fx.base, "main", { "a.txt": "a\n" });
-    const workspace = await createIntegrationBranch(input({ request: { repository: fx.origin, base_branch: "main", integration_branch: "feature/x", base_commit: fx.base } }));
+    const workspace = await createIntegrationBranch(
+      input({ request: { repository: fx.origin, base_branch: "main", integration_branch: "feature/x", base_commit: fx.base } }),
+    );
     expect(workspace.base_commit).toBe(fx.base);
     expect(remoteHead(fx, "feature/x")).toBe(fx.base);
     expect(tip).not.toBe(fx.base);
@@ -66,7 +71,14 @@ describe("integration branch (G1)", () => {
 
   it("refuses an existing branch at base_commit whose intent belongs to another step", async () => {
     await createIntegrationBranch(input());
-    const intent: Intent = { repository: fx.origin, base_branch: "main", base_commit: fx.base, integration_branch: "feature/login", step_id: "other.synthesis", recorded_at: "x" };
+    const intent: Intent = {
+      repository: fx.origin,
+      base_branch: "main",
+      base_commit: fx.base,
+      integration_branch: "feature/login",
+      step_id: "other.synthesis",
+      recorded_at: "x",
+    };
     const error = await failure(createIntegrationBranch(input({ intent })));
     expect(error.failureCause).toBe("INVALID_OUTPUT");
     expect(error.detail).toContain("already exists");
@@ -74,7 +86,14 @@ describe("integration branch (G1)", () => {
 
   it("refuses a branch that points at another commit", async () => {
     await pushCommit(fx, fx.base, "feature/login", { "x.txt": "x\n" });
-    const intent: Intent = { repository: fx.origin, base_branch: "main", base_commit: fx.base, integration_branch: "feature/login", step_id: "intake.synthesis", recorded_at: "x" };
+    const intent: Intent = {
+      repository: fx.origin,
+      base_branch: "main",
+      base_commit: fx.base,
+      integration_branch: "feature/login",
+      step_id: "intake.synthesis",
+      recorded_at: "x",
+    };
     const error = await failure(createIntegrationBranch(input({ intent })));
     expect(error.failureCause).toBe("INVALID_OUTPUT");
     expect(intents).toEqual([]);
@@ -95,7 +114,9 @@ describe("integration branch (G1)", () => {
   });
 
   it("reports NO_ACCESS when the repository cannot be read", async () => {
-    const error = await failure(createIntegrationBranch(input({ request: { repository: join(fx.root, "missing.git"), base_branch: "main", integration_branch: "feature/login" } })));
+    const error = await failure(
+      createIntegrationBranch(input({ request: { repository: join(fx.root, "missing.git"), base_branch: "main", integration_branch: "feature/login" } })),
+    );
     expect(error.failureCause).toBe("NO_ACCESS");
   });
 });

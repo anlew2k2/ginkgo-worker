@@ -44,7 +44,10 @@ describe("settings", () => {
     const path = join(dir, "settings.yaml");
     await writeFile(path, `server: {url: "http://x"}\nworker: {token: gk_w_secret-token, name: a, providers: [claude]}\n`);
     await chmod(path, 0o644);
-    const error = await loadSettings(path).then(() => null, (e: unknown) => e);
+    const error = await loadSettings(path).then(
+      () => null,
+      (e: unknown) => e,
+    );
     expect(String(error)).toContain("mode 0600");
     expect(String(error)).not.toContain("gk_w_secret-token");
     await chmod(path, 0o600);
@@ -62,7 +65,12 @@ describe("settings", () => {
 
   it("resolves GINKGO_HOME and its layout", () => {
     const paths = resolvePaths({ GINKGO_HOME: "/tmp/gk" });
-    expect(paths).toMatchObject({ settings: "/tmp/gk/settings.yaml", pid: "/tmp/gk/worker.pid", workflows: "/tmp/gk/data/workflows", repos: "/tmp/gk/data/repos" });
+    expect(paths).toMatchObject({
+      settings: "/tmp/gk/settings.yaml",
+      pid: "/tmp/gk/worker.pid",
+      workflows: "/tmp/gk/data/workflows",
+      repos: "/tmp/gk/data/repos",
+    });
     expect(resolvePaths({}).home).toBe(join(homedir(), ".ginkgo"));
   });
 });
@@ -72,7 +80,10 @@ describe("settings errors (review 7)", () => {
     const path = join(dir, "settings.yaml");
     await writeFile(path, 'server: {url: "http://x"}\nworker: {token: gk_w_leaky-secret-1, name: [unclosed\n', { mode: 0o600 });
     await chmod(path, 0o600);
-    const error = await loadSettings(path).then(() => null, (e: unknown) => e);
+    const error = await loadSettings(path).then(
+      () => null,
+      (e: unknown) => e,
+    );
     expect(error).toBeInstanceOf(Error);
     expect(String(error)).toMatch(/not valid YAML \(line \d+, column \d+\)/);
     const chain: string[] = [];

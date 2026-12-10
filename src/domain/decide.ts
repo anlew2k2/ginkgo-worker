@@ -39,7 +39,8 @@ function decideSynthesis(decision: AgentDecision, ctx: DecideContext): Decided {
     if (nodes.length > 0 || decision.stage_result || decision.workspace) reject(`outcome ${decision.outcome} must not carry nodes, stage_result or workspace`);
     return { outcome: decision.outcome };
   }
-  if ((nodes.length > 0) === (decision.stage_result !== undefined)) reject("a synthesis DONE returns exactly one of: a non-empty `nodes` (replan) or `stage_result`");
+  if (nodes.length > 0 === (decision.stage_result !== undefined))
+    reject("a synthesis DONE returns exactly one of: a non-empty `nodes` (replan) or `stage_result`");
   let workspace = decision.workspace;
   if (workspace && ctx.runWorkspace) {
     if (!sameWorkspace(workspace, ctx.runWorkspace)) reject("the run already has a workspace; do not return another one");

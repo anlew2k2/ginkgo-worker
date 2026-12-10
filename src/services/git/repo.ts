@@ -37,9 +37,14 @@ export async function fetchBranches(checkout: string, branches: readonly string[
   await withCheckoutLock(checkout, async () => {
     const present = unique.filter((b) => heads.has(b));
     if (present.length > 0) {
-      await git(checkout, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ...present.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)], { timeoutMs: 600_000 });
+      await git(
+        checkout,
+        ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ...present.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)],
+        { timeoutMs: 600_000 },
+      );
     }
-    for (const absent of unique.filter((b) => !heads.has(b))) await git(checkout, ["update-ref", "-d", `refs/remotes/origin/${absent}`], { allowFailure: true });
+    for (const absent of unique.filter((b) => !heads.has(b)))
+      await git(checkout, ["update-ref", "-d", `refs/remotes/origin/${absent}`], { allowFailure: true });
   });
   return heads;
 }
@@ -160,7 +165,8 @@ export async function addWorktree(checkout: string, path: string, commit: string
     await removeWorktreeUnlocked(checkout, path);
     if (branch !== null && isEngineBranch(branch)) {
       const [main, ...linked] = await listWorktrees(checkout);
-      for (const stale of linked.filter((w) => w.branch === `refs/heads/${branch}` && w.path !== main?.path)) await removeWorktreeUnlocked(checkout, stale.path);
+      for (const stale of linked.filter((w) => w.branch === `refs/heads/${branch}` && w.path !== main?.path))
+        await removeWorktreeUnlocked(checkout, stale.path);
     }
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await git(checkout, ["worktree", "add", "--quiet", ...(branch ? ["-B", branch] : ["--detach"]), path, commit]);

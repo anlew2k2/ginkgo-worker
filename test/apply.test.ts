@@ -22,13 +22,24 @@ beforeEach(async () => {
 afterEach(() => home.cleanup());
 
 function env(extra: Partial<CommandEnv> = {}): CommandEnv {
-  return { paths: resolvePaths({ GINKGO_HOME: home.dir }), log: silentLogger, out: (line) => out.push(line), env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" }, workerVersion: "test", ...extra };
+  return {
+    paths: resolvePaths({ GINKGO_HOME: home.dir }),
+    log: silentLogger,
+    out: (line) => out.push(line),
+    env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" },
+    workerVersion: "test",
+    ...extra,
+  };
 }
 
 /** A process standing in for a running worker: records SIGHUP in a file. */
 async function fakeWorker(): Promise<{ pid: number; hups: () => Promise<string>; stop: () => void }> {
   const marker = join(home.dir, "hup");
-  const child = spawn(process.execPath, ["-e", `process.on("SIGHUP", () => require("fs").appendFileSync(${JSON.stringify(marker)}, "hup\\n")); setInterval(() => {}, 1000);`], { stdio: "ignore" });
+  const child = spawn(
+    process.execPath,
+    ["-e", `process.on("SIGHUP", () => require("fs").appendFileSync(${JSON.stringify(marker)}, "hup\\n")); setInterval(() => {}, 1000);`],
+    { stdio: "ignore" },
+  );
   await sleep(300);
   const pid = child.pid ?? 0;
   await writeFile(join(home.dir, "worker.pid"), `${pid}\n`);
@@ -86,7 +97,13 @@ describe("SIGHUP reload in a running worker", () => {
     const signals = new EventEmitter();
     try {
       await writeSettings(home, { url: server.url, token: "gk_w_token-1", providers: ["fixture"] });
-      const worker = startCommand(env({ log: createLogger("info", (line) => lines.push(line)), signals, timings: { heartbeatMs: 100, leaseMs: 1_000, idleBackoffMs: [20], retryDelaysMs: [], stopGraceMs: 100, captureBytes: 1024 } }));
+      const worker = startCommand(
+        env({
+          log: createLogger("info", (line) => lines.push(line)),
+          signals,
+          timings: { heartbeatMs: 100, leaseMs: 1_000, idleBackoffMs: [20], retryDelaysMs: [], stopGraceMs: 100, captureBytes: 1024 },
+        }),
+      );
       while (!lines.some((l) => l.includes("worker.started"))) await sleep(20);
       await writeSettings(home, { url: server.url, token: "gk_w_token-1", providers: ["fixture"], concurrencies: 5, mode: "personal" });
       signals.emit("SIGHUP");

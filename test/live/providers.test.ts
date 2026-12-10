@@ -39,11 +39,22 @@ describe.skipIf(!LIVE)("live providers", () => {
       await mkdir(scratch, { recursive: true });
       const result = join(attemptDir, "result.md");
       const prompt = join(attemptDir, "prompt.md");
-      await writeFile(prompt, `Create the file ${result} with exactly this content and nothing else, then stop:\n\n# Smoke\n\nok\n\n\`\`\`json\n{"outcome": "DONE"}\n\`\`\`\n`);
+      await writeFile(
+        prompt,
+        `Create the file ${result} with exactly this content and nothing else, then stop:\n\n# Smoke\n\nok\n\n\`\`\`json\n{"outcome": "DONE"}\n\`\`\`\n`,
+      );
       const started = Date.now();
       const run = await runProviders(
         { paths: resolvePaths({ GINKGO_HOME: join(dir, "home") }), timings: DEFAULT_TIMINGS, log: createLogger("warn") },
-        { attemptId: "0193f000-0000-7000-8000-000000001111", providers: [adapter], launch: { promptPath: prompt, attemptDir, workdir: attemptDir, scratchDir: scratch, readableDirs: [] }, resultPath: result, deadline: Date.now() + 300_000, signal: new AbortController().signal, resetTo: null },
+        {
+          attemptId: "0193f000-0000-7000-8000-000000001111",
+          providers: [adapter],
+          launch: { promptPath: prompt, attemptDir, workdir: attemptDir, scratchDir: scratch, readableDirs: [] },
+          resultPath: result,
+          deadline: Date.now() + 300_000,
+          signal: new AbortController().signal,
+          resetTo: null,
+        },
       );
       const text = await readIfExists(result);
       console.log(`${name} ${version}: ${Date.now() - started} ms, usage ${JSON.stringify(run.usage)}`);

@@ -19,7 +19,16 @@ afterEach(() => fx.cleanup());
 
 const workspace = () => ({ repository: fx.origin, base_branch: "main", base_commit: fx.base, integration_branch: "feature/x", integration_head: fx.base });
 const prepare = (path: string) =>
-  prepareCodeWorktree({ workspace: workspace(), runId: "run-1", stepId: "impl.api", startCommit: fx.base, resolveBranch: null, path, location: { workspaces: [fx.root], reposDir: join(fx.root, "repos") }, retry: { delaysMs: [] } });
+  prepareCodeWorktree({
+    workspace: workspace(),
+    runId: "run-1",
+    stepId: "impl.api",
+    startCommit: fx.base,
+    resolveBranch: null,
+    path,
+    location: { workspaces: [fx.root], reposDir: join(fx.root, "repos") },
+    retry: { delaysMs: [] },
+  });
 
 describe("leftover worktrees (review 1)", () => {
   it("a retry gets the step branch even while an earlier attempt's worktree still holds it", async () => {

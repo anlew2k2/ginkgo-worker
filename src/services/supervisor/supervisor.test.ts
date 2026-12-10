@@ -41,7 +41,15 @@ async function pidsIn(path: string): Promise<number[]> {
 }
 
 function sh(script: string, timeoutMs = 10_000): SupervisedSpec {
-  return { key: "attempt-1", label: "test", executable: "/bin/sh", args: ["-c", script], cwd: dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs };
+  return {
+    key: "attempt-1",
+    label: "test",
+    executable: "/bin/sh",
+    args: ["-c", script],
+    cwd: dir,
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    timeoutMs,
+  };
 }
 
 const options = () => ({ journalDir: journal, graceMs: 300, stdoutCap: 1024, stderrCap: 1024 });
@@ -146,7 +154,12 @@ describe("journal recovery", () => {
     const identity = await identityOf(pid);
     if (!identity) throw new Error("no identity");
     try {
-      await writeEntry(journal, { key: "stale", label: "codex", group: { ...identity, start: "Thu Jan  1 00:00:00 1970" }, started_at: new Date().toISOString() });
+      await writeEntry(journal, {
+        key: "stale",
+        label: "codex",
+        group: { ...identity, start: "Thu Jan  1 00:00:00 1970" },
+        started_at: new Date().toISOString(),
+      });
       const report = await reapJournal(journal, 300);
       expect(report.groups[0]?.result).toBe("unverified");
       expect(groupAlive(pid)).toBe(true);

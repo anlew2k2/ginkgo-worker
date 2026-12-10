@@ -35,6 +35,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 // The fake trusts its own test code: bodies are read as the contract types the worker sends.
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- a deliberate unchecked cast helper for the fake.
 function as<T>(value: unknown): T {
   return value as T;
 }
@@ -75,10 +76,19 @@ export class FakeServer {
     if (path.startsWith("/workflows/")) {
       const file = normalize(join(WORKFLOWS_DIR, decodeURIComponent(path.slice("/workflows/".length))));
       if (!file.startsWith(WORKFLOWS_DIR)) return send(res, 404);
-      return readFile(file).then((bytes) => send(res, 200, bytes.toString("utf8"), "text/plain"), () => send(res, 404));
+      return readFile(file).then(
+        (bytes) => send(res, 200, bytes.toString("utf8"), "text/plain"),
+        () => send(res, 404),
+      );
     }
-    this.requests.push({ method: req.method ?? "", path, authorization: req.headers.authorization, workerVersion: typeof req.headers["x-worker-version"] === "string" ? req.headers["x-worker-version"] : undefined });
-    if (path === "/api/v1/meta") return send(res, 200, { api_version: "1.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies S["Meta"]);
+    this.requests.push({
+      method: req.method ?? "",
+      path,
+      authorization: req.headers.authorization,
+      workerVersion: typeof req.headers["x-worker-version"] === "string" ? req.headers["x-worker-version"] : undefined,
+    });
+    if (path === "/api/v1/meta")
+      return send(res, 200, { api_version: "1.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies S["Meta"]);
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(res, 401, "UNAUTHORIZED", "bad token");
     const engine = this.engine();
     if (path === "/api/v1/claims" && req.method === "POST") {
@@ -94,7 +104,11 @@ export class FakeServer {
     }
     if (!engine.attempts.has(attemptId) && action !== "complete") return error(res, 409, "LEASE_LOST", "lease lost");
     const payload = await readBody(req);
-    if (action === "heartbeat") return send(res, 200, { lease_expires_at: new Date(Date.now() + 300_000).toISOString(), cancel_requested: engine.cancelRequested || engine.status !== "RUNNING" });
+    if (action === "heartbeat")
+      return send(res, 200, {
+        lease_expires_at: new Date(Date.now() + 300_000).toISOString(),
+        cancel_requested: engine.cancelRequested || engine.status !== "RUNNING",
+      });
     if (action === "intents") {
       const intent = engine.recordIntent(attemptId, as<S["Workspace"]>(payload));
       return intent === "WORKSPACE_ALREADY_SET" ? error(res, 409, intent, "workspace set") : send(res, 200, intent);
