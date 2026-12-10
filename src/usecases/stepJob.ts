@@ -1,6 +1,7 @@
 // One STEP attempt (worker.md §Thực thi một step): prepare inputs, working directory and prompt; run the agent;
 // validate result.md and the plan graph; do the Git part (step branch push, integration branch creation,
 // last-stage branch verification); return the structured result for `complete`.
+import { rm } from "node:fs/promises";
 import type { Claim, ClaimStep, Node, RunWorkspace, Usage } from "../client/decode.ts";
 import { decide, type Decided } from "../domain/decide.ts";
 import { AttemptFailure } from "../domain/failure.ts";
@@ -146,5 +147,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
     return await finalize(ctx, claim, step, prepared, parsed, run.usage, handle);
   } finally {
     if (prepared.worktree) await removeWorktree(prepared.worktree.checkout, prepared.worktree.path).catch((error: unknown) => ctx.log.warn("worktree.remove_failed", { attempt_id: claim.attempt_id, error }));
+    // Scratch holds build output and tool caches an agent redirected there (it can reach gigabytes); nothing reads it later.
+    await rm(dirs.scratch, { recursive: true, force: true }).catch((error: unknown) => ctx.log.warn("scratch.remove_failed", { attempt_id: claim.attempt_id, error }));
   }
 }

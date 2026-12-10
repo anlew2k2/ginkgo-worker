@@ -1,7 +1,8 @@
 // End to end against an in-process fake server: `start` (startup checks, cleanup, pull loop) with the fixture
 // provider, real Git on a local bare origin, plan → task → MERGE → synthesis with branch delivery.
 import { EventEmitter } from "node:events";
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startCommand } from "../src/cli/commands.ts";
@@ -101,6 +102,9 @@ ${intake(fx.origin)}
     expect(synthesis?.result_md).not.toContain("```json");
     const prompt = await readFile(join(home.dir, "data", "attempts", engine.completions.at(-1)?.attempt ?? "", "prompt.md"), "utf8");
     expect(prompt).toContain("### 1. review-diff");
+    const attemptDirs = await readdir(join(home.dir, "data", "attempts"));
+    expect(attemptDirs.length).toBeGreaterThan(0);
+    for (const dir of attemptDirs) expect(existsSync(join(home.dir, "data", "attempts", dir, "scratch"))).toBe(false);
     expect(server.requests.filter((r) => r.path !== "/api/v1/meta").every((r) => r.authorization === `Bearer ${TOKEN}` && r.workerVersion === "0.1.0-test")).toBe(true);
     expect(await readFile(join(home.dir, "worker.pid"), "utf8").catch(() => "gone")).toBe("gone");
   });

@@ -5,7 +5,7 @@ You work for Ginkgo, as the current user, on step `implement.api.resolve-1` (sta
 ## Boundaries
 
 - Read freely in the configured workspaces (`/home/u/workspace`), your attempt directory `/home/u/.ginkgo/data/attempts/A` and your working directory `/home/u/.ginkgo/data/worktrees/A`.
-- Write only in your attempt directory and your working directory. Put scratch files, build output and binaries in `/home/u/.ginkgo/data/attempts/A/scratch` (it is `$TMPDIR`).
+- Write only in your attempt directory and your working directory. Put scratch files, build output and binaries in `/home/u/.ginkgo/data/attempts/A/scratch` (it is `$TMPDIR`; Ginkgo deletes it when the step ends). Language tools may keep using their normal user-level caches (Go build and module cache, npm or pnpm store, and similar); do not redirect those caches into the scratch directory.
 - Preserve the user's existing checkouts, branches and uncommitted changes. Delete only what you created.
 - Never push, merge into other branches, rebase onto another branch, switch branches or delete branches. Ginkgo itself integrates, pushes and delivers code. Do not open pull requests. Any other outward action (messages, tickets, deployments) needs explicit authority in the task.
 - Use credentials only through the tools that hold them (installed CLIs, MCP servers, skills). Keep secret values out of code, commits and `result.md`.
