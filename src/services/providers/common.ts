@@ -76,7 +76,7 @@ export function record(value: unknown): Record<string, unknown> {
  * else stay ordinary provider errors.
  */
 const UNAVAILABLE =
-  /usage limit|quota|credit balance|out of credits|not logged in|please (run )?\/?log ?in|log in again|invalid api key|authentication (failed|required|error)|unauthenticated|unauthorized|\b401\b/i;
+  /usage limit|hit your [\w -]*limit|limit reached|limit · resets|quota|credit balance|out of credits|not logged in|please (run )?\/?log ?in|log in again|invalid api key|authentication (failed|required|error)|unauthenticated|unauthorized|\b401\b/i;
 
 /**
  * A failed session with a short detail (the reason and the end of stderr). It is "unavailable" when the CLI could

@@ -78,6 +78,15 @@ describe("provider adapters", () => {
     const quota = JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Upgrade or try again later." } });
     expect(codex.parse(capture({ stdout: quota }))).toMatchObject({ kind: "unavailable" });
     expect(createAntigravityAdapter(env).parse(capture({ exitCode: 1, stderr: "Error: not logged in" }))).toMatchObject({ kind: "unavailable" });
+    // Claude Code's plan limit message, seen in a real lab run (exit 1, JSON envelope with is_error).
+    expect(
+      claude.parse(capture({ exitCode: 1, stdout: JSON.stringify({ is_error: true, result: "You've hit your 5-hour limit · resets 6:20am (Asia/Saigon)" }) })),
+    ).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(claude.parse(capture({ exitCode: 1, stdout: JSON.stringify({ is_error: true, result: "You've hit your weekly limit" }) }))).toMatchObject({
+      kind: "unavailable",
+    });
   });
 
   it("cursor and antigravity classify envelopes", () => {
