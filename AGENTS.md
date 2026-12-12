@@ -44,7 +44,8 @@ Unit tests sit next to their module as `<module>.test.ts`; multi-layer tests liv
 - Push guard (a mistake guard, not a security boundary): the provider environment sets, through `GIT_CONFIG_COUNT`, `remote.origin.pushurl=ginkgo-agents-must-not-push://disabled` and `push.default=nothing`, so an agent's accidental `git push` fails. Agents still run with the user's credentials. The worker's own Git calls never inherit the provider environment.
 - Only `ginkgo/` step branches are ever deleted on origin; step branches from the server are decoded against that namespace.
 - Untrusted files the agent writes (`result.md`) are read as regular files only, never through a symlink, FIFO or device, and at most 4 MiB.
-- At startup every directory under `data/worktrees/` is a leftover (nothing runs yet): it is unregistered from its checkout and deleted, freeing its step branch.
+- At startup every directory under `data/worktrees/` is a leftover (nothing runs yet): it is unregistered from its checkout and deleted, freeing its step branch. A read-only step's folder there holds one worktree per repository; each is unregistered.
+- A run is a set of repositories (API 2.0, MR1–MR8): a code-writing step changes exactly the repository its claim names; the integration branch intent covers the whole set; MERGE and delivery go repository by repository.
 - Every provider runs as its own process group, journaled before it executes (gate), stopped with SIGTERM → grace → SIGKILL to the group.
 - Failures that end an attempt are `AttemptFailure(cause, detail)`; a lost lease is `LeaseLost` (abandon, never complete).
 - Tests use a temporary `GINKGO_HOME`, real Git with local bare origins, `GIT_CONFIG_GLOBAL=/dev/null` and an explicit identity (`test/setup.ts`). Never touch the real `~/.ginkgo`.

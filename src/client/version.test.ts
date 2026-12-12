@@ -10,8 +10,14 @@ describe("API version", () => {
   });
 
   it("accepts the same major, warns on another minor, refuses another major", () => {
-    expect(compareApiVersion("1.0", "1.0")).toEqual({ ok: true, warning: null });
-    expect(compareApiVersion("1.3", "1.0")).toMatchObject({ ok: true, warning: expect.stringContaining("minor") });
-    expect(compareApiVersion("2.0", "1.0")).toMatchObject({ ok: false });
+    expect(compareApiVersion("2.0", "2.0")).toEqual({ ok: true, warning: null });
+    expect(compareApiVersion("2.3", "2.0")).toMatchObject({ ok: true, warning: expect.stringContaining("minor") });
+    expect(compareApiVersion("1.0", "2.0")).toMatchObject({ ok: false });
+    expect(compareApiVersion("3.0", "2.0")).toMatchObject({ ok: false });
+  });
+
+  it("is API 2.0 (multi-repository runs, MR9)", () => {
+    expect(CONTRACT_API_VERSION).toBe("2.0");
+    expect(compareApiVersion("1.0")).toMatchObject({ ok: false });
   });
 });

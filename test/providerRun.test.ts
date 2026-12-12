@@ -46,7 +46,7 @@ function run(providers: ProviderAdapter[], deadlineMs = 10_000, signal = new Abo
     resultPath: join(dir, "result.md"),
     deadline: Date.now() + deadlineMs,
     signal,
-    resetTo: null,
+    resets: [],
   });
 }
 

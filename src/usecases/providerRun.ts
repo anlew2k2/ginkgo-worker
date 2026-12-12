@@ -1,5 +1,5 @@
 // Running the agent (K17, K18, O5): a fresh session per provider, in `worker.providers` order. A provider
-// failure moves on to the next usable provider (a code-writing worktree is reset first); when all fail the
+// failure moves on to the next usable provider (the attempt's worktrees are reset first); when all fail the
 // attempt is FAILED/PROVIDER. The step timeout covers the whole attempt: FAILED/TIMEOUT. Cancel, lease loss
 // and shutdown stop the group and surface as the signal's reason.
 import { rm } from "node:fs/promises";
@@ -10,6 +10,13 @@ import type { LaunchInput, ProviderAdapter } from "../services/providers/types.t
 import { runSupervised } from "../services/supervisor/supervisor.ts";
 import type { WorkerContext } from "./context.ts";
 
+/** A worktree to put back before a fallback provider runs: on `branch` at `commit`, or detached (branch null). */
+export interface WorktreeReset {
+  path: string;
+  commit: string;
+  branch: string | null;
+}
+
 export interface ProviderRunInput {
   attemptId: string;
   providers: readonly ProviderAdapter[];
@@ -17,8 +24,8 @@ export interface ProviderRunInput {
   resultPath: string;
   deadline: number;
   signal: AbortSignal;
-  /** Worktree steps: put the worktree back here before a fallback provider runs (branch null: detached). */
-  resetTo: { commit: string; branch: string | null } | null;
+  /** Worktrees to put back before a fallback provider runs: the code worktree, or each read-only worktree. */
+  resets: readonly WorktreeReset[];
 }
 
 export interface ProviderRun {
@@ -32,7 +39,7 @@ export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" 
   for (const [index, provider] of input.providers.entries()) {
     if (index > 0) {
       await rm(input.resultPath, { force: true });
-      if (input.resetTo) await resetWorktree(input.launch.workdir, input.resetTo.commit, input.resetTo.branch);
+      for (const reset of input.resets) await resetWorktree(reset.path, reset.commit, reset.branch);
     }
     const remaining = input.deadline - Date.now();
     if (remaining <= 0)

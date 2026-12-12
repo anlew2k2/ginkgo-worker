@@ -132,8 +132,9 @@ export class WorkerApi {
     return decodeHeartbeat(await this.json("POST", `/attempts/${encodeURIComponent(attemptId)}/heartbeat`));
   }
 
-  async intent(attemptId: string, workspace: Workspace): Promise<Intent> {
-    return decodeIntent(await this.json("POST", `/attempts/${encodeURIComponent(attemptId)}/intents`, workspace));
+  /** G1, MR3: the whole set of repositories with resolved base commits, in the order the agent declared them. */
+  async intent(attemptId: string, workspaces: readonly Workspace[]): Promise<Intent> {
+    return decodeIntent(await this.json("POST", `/attempts/${encodeURIComponent(attemptId)}/intents`, { workspaces }));
   }
 
   async pendingMerge(attemptId: string, body: { step_id: string; head: string; base: string }): Promise<MergeState> {

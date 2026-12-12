@@ -3,9 +3,9 @@
 //     "<step_id>":              # one entry per attempt; the last entry repeats
 //       - outcome: DONE          # DONE | NO_OP | NEEDS_HUMAN | FAILED
 //         result_md: "text"      # optional Markdown body
-//         nodes: [...]           # plan / replan
+//         nodes: [...]           # plan / replan; code-writing nodes carry `repository`
 //         stage_result: PASS
-//         workspace: {repository, base_branch, integration_branch}   # base_commit resolved by the worker
+//         workspaces: [{repository, base_branch, integration_branch}, ...]   # base_commit resolved by the worker
 //         commit: {message, files: {"path": "content"}}              # code-writing steps
 //         fail: PROVIDER         # exit non-zero without a result
 //         json: "raw text"       # replaces the JSON block (invalid-output tests)
@@ -20,7 +20,7 @@ export interface FixtureEntry {
   result_md?: string;
   nodes?: unknown[];
   stage_result?: "PASS" | "NO_OP";
-  workspace?: Record<string, unknown>;
+  workspaces?: Record<string, unknown>[];
   commit?: { message: string; files: Record<string, string> };
   fail?: "PROVIDER";
   json?: string;
@@ -41,7 +41,7 @@ function decodeEntry(value: unknown, path: string): FixtureEntry {
   if (r.result_md !== undefined) entry.result_md = asString(r.result_md, `${path}.result_md`);
   if (r.nodes !== undefined) entry.nodes = asArray(r.nodes, `${path}.nodes`);
   if (r.stage_result !== undefined) entry.stage_result = asOneOf(r.stage_result, `${path}.stage_result`, ["PASS", "NO_OP"] as const);
-  if (r.workspace !== undefined) entry.workspace = asRecord(r.workspace, `${path}.workspace`);
+  if (r.workspaces !== undefined) entry.workspaces = asArray(r.workspaces, `${path}.workspaces`).map((w, i) => asRecord(w, `${path}.workspaces[${i}]`));
   if (r.commit !== undefined) {
     const c = asRecord(r.commit, `${path}.commit`);
     const files: Record<string, string> = {};

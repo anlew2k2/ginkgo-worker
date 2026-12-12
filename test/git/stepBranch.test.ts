@@ -3,14 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunWorkspace } from "../../src/client/decode.ts";
 import { AttemptFailure } from "../../src/domain/failure.ts";
-import {
-  finishCodeStep,
-  prepareCodeWorktree,
-  prepareReadWorktree,
-  preserveCodeStep,
-  verifyDelivery,
-  type FinishCodeInput,
-} from "../../src/usecases/stepBranch.ts";
+import { finishCodeStep, prepareCodeWorktree, prepareReadWorktree, preserveCodeStep, type FinishCodeInput } from "../../src/usecases/stepBranch.ts";
 import { createOrigin, pushCommit, remoteHead, sh, type GitFixture } from "../helpers/git.ts";
 
 let fx: GitFixture;
@@ -207,20 +200,5 @@ describe("RESOLVE containment (G4)", () => {
     sh(resolved.path, ["commit", "--quiet", "--no-edit"]);
     const head = await finish(resolved.checkout, resolved.path, "impl.b.resolve-2", integration, conflicted);
     expect(remoteHead(fx, "ginkgo/run-1/impl.b.resolve-2")).toBe(head);
-  });
-});
-
-describe("branch verification (G7)", () => {
-  it("delivers when origin is at integration_head, and explains otherwise", async () => {
-    const head = await pushCommit(fx, fx.base, "feature/x", { "done.txt": "done\n" });
-    ws = { ...ws, integration_head: head };
-    expect(await verifyDelivery(ws, location(), retry)).toEqual({ delivered: true, commit: head });
-    await pushCommit(fx, head, "feature/x", { "late.txt": "late\n" });
-    const moved = await verifyDelivery(ws, location(), retry);
-    expect(moved.delivered).toBe(false);
-    sh(fx.seed, ["push", "--quiet", "origin", ":refs/heads/feature/x"]);
-    const gone = await verifyDelivery(ws, location(), retry);
-    expect(gone).toMatchObject({ delivered: false });
-    expect(!gone.delivered && gone.explanation).toContain("missing on origin");
   });
 });

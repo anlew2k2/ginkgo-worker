@@ -8,11 +8,13 @@ export type Claim = S["Claim"];
 export type ClaimRun = S["ClaimRun"];
 export type ClaimStep = S["ClaimStep"];
 export type MergeState = S["MergeState"];
+export type MergeRepository = S["MergeRepository"];
 export type PendingStep = S["PendingStep"];
 export type Workspace = S["Workspace"];
 export type RunWorkspace = S["RunWorkspace"];
 export type Intent = S["Intent"];
 export type Completion = S["Completion"];
+export type BranchDelivered = S["BranchDelivered"];
 export type CompletionAck = S["CompletionAck"];
 export type Meta = S["Meta"];
 export type Node = S["Node"];
@@ -93,10 +95,12 @@ function decodeRunWorkspace(value: unknown, path: string): RunWorkspace {
 
 export function decodeIntent(value: unknown, path = "intent"): Intent {
   const r = asRecord(value, path);
+  const workspaces = asArray(r.workspaces, `${path}.workspaces`).map((w, i) => decodeWorkspace(w, `${path}.workspaces[${i}]`));
+  if (workspaces.length === 0) throw new DecodeError(`${path}.workspaces`, "must not be empty");
   return {
-    ...decodeWorkspace(r, path),
     step_id: asString(r.step_id, `${path}.step_id`, { pattern: STEP_KEY }),
     recorded_at: asString(r.recorded_at, `${path}.recorded_at`),
+    workspaces,
   };
 }
 
@@ -109,10 +113,12 @@ function decodePendingStep(value: unknown, path: string): PendingStep {
   };
 }
 
-export function decodeMergeState(value: unknown, path = "merge"): MergeState {
+function decodeMergeRepository(value: unknown, path: string): MergeRepository {
   const r = asRecord(value, path);
   const pm = r.pending_merge;
   return {
+    repository: asString(r.repository, `${path}.repository`, { min: 1, max: 1024 }),
+    integration_branch: asString(r.integration_branch, `${path}.integration_branch`, { min: 1, max: 255 }),
     integration_head: sha(r.integration_head, `${path}.integration_head`),
     pending_merge: nullable(pm, (v) => {
       const m = asRecord(v, `${path}.pending_merge`);
@@ -126,6 +132,14 @@ export function decodeMergeState(value: unknown, path = "merge"): MergeState {
   };
 }
 
+/** The run's merge state, one entry per repository in `workspaces` order (MR5). */
+export function decodeMergeState(value: unknown, path = "merge"): MergeState {
+  const r = asRecord(value, path);
+  const repositories = asArray(r.repositories, `${path}.repositories`).map((x, i) => decodeMergeRepository(x, `${path}.repositories[${i}]`));
+  if (repositories.length === 0) throw new DecodeError(`${path}.repositories`, "must not be empty");
+  return { repositories };
+}
+
 function decodeClaimRun(value: unknown): ClaimRun {
   const r = asRecord(value, "claim.run");
   return {
@@ -134,7 +148,7 @@ function decodeClaimRun(value: unknown): ClaimRun {
     workflow_slug: asString(r.workflow_slug, "claim.run.workflow_slug", { pattern: SLUG }),
     workflow_version: asString(r.workflow_version, "claim.run.workflow_version", { pattern: VERSION }),
     workflow_hash: asString(r.workflow_hash, "claim.run.workflow_hash", { pattern: HASH }),
-    workspace: nullable(r.workspace, (v) => decodeRunWorkspace(v, "claim.run.workspace")),
+    workspaces: asArray(r.workspaces, "claim.run.workspaces").map((w, i) => decodeRunWorkspace(w, `claim.run.workspaces[${i}]`)),
     intent: nullable(r.intent, (v) => decodeIntent(v, "claim.run.intent")),
   };
 }
@@ -152,6 +166,7 @@ function decodeClaimStep(value: unknown): ClaimStep {
     instruction_step_id: asNullableString(r.instruction_step_id, "claim.step.instruction_step_id"),
     depends_on: asStringArray(r.depends_on, "claim.step.depends_on", { pattern: STEP_KEY }),
     writes_code: asBool(r.writes_code, "claim.step.writes_code"),
+    repository: nullable(r.repository, (v) => asString(v, "claim.step.repository", { min: 1, max: 1024 })),
     actions: asStringArray(r.actions, "claim.step.actions", { pattern: ACTION_ID }),
     content: asNullableString(r.content, "claim.step.content"),
     start_commit: nullable(r.start_commit, (v) => sha(v, "claim.step.start_commit")),

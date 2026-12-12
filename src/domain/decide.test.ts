@@ -10,7 +10,7 @@ const graph: GraphContext = {
   existing: [],
   catalogue: new Set(["review-diff", "ask-human"]),
   maxNodes: 4,
-  workspaceAvailable: true,
+  repositories: new Set(["git@h:acme/api.git", "git@h:acme/web.git"]),
 };
 
 describe("graphProblems", () => {
@@ -35,8 +35,21 @@ describe("graphProblems", () => {
     expect(graphProblems(nodes, { ...graph, existing: ["old"] }).join("; ")).toContain(message);
   });
 
-  it("rejects code-writing nodes before the run has a workspace", () => {
-    expect(graphProblems([node("a", { writes_code: true })], { ...graph, workspaceAvailable: false }).join()).toContain("no workspace yet");
+  it("rejects code-writing nodes before the run has workspaces", () => {
+    expect(graphProblems([node("a", { writes_code: true, repository: "r" })], { ...graph, repositories: new Set() }).join()).toContain("no workspaces yet");
+  });
+
+  it("requires repository exactly on code-writing nodes, naming a repository of the run (MR4)", () => {
+    const api = "git@h:acme/api.git";
+    expect(
+      graphProblems([node("a", { writes_code: true, repository: api }), node("b", { writes_code: true, repository: "git@h:acme/web.git" })], graph),
+    ).toEqual([]);
+    const missing = graphProblems([node("a", { writes_code: true })], graph).join();
+    expect(missing).toContain("must name the one repository it changes");
+    expect(missing).toContain(JSON.stringify(api));
+    const unknown = graphProblems([node("a", { writes_code: true, repository: "git@h:acme/other.git" })], graph).join();
+    expect(unknown).toContain("not a repository of the run; use one of");
+    expect(graphProblems([node("a", { repository: api })], graph).join()).toContain("does not write code; drop `repository`");
   });
 
   it("allows depending on an existing resolve step", () => {
@@ -44,7 +57,16 @@ describe("graphProblems", () => {
   });
 });
 
-const ctx = (type: DecideContext["type"], extra: Partial<DecideContext> = {}): DecideContext => ({ type, replansLeft: 1, runWorkspace: null, graph, ...extra });
+const { repositories: _repositories, ...graphWithoutRepositories } = graph;
+const ctx = (type: DecideContext["type"], extra: Partial<DecideContext> = {}): DecideContext => ({
+  type,
+  replansLeft: 1,
+  runWorkspaces: [],
+  graph: graphWithoutRepositories,
+  ...extra,
+});
+const API = { repository: "git@h:acme/api.git", base_branch: "main", integration_branch: "feature/x" };
+const WEB = { repository: "git@h:acme/web.git", base_branch: "develop", integration_branch: "feature/x" };
 
 describe("decide", () => {
   it("passes plan nodes through and allows an empty plan", () => {
@@ -55,9 +77,7 @@ describe("decide", () => {
   it("rejects fields a step type may not return", () => {
     expect(() => decide({ outcome: "DONE", stage_result: "PASS" }, ctx("plan"))).toThrow("must not return stage_result");
     expect(() => decide({ outcome: "DONE", nodes: [node("a")] }, ctx("task"))).toThrow("must not return nodes");
-    expect(() => decide({ outcome: "DONE", workspace: { repository: "r", base_branch: "m", integration_branch: "f" } }, ctx("resolve"))).toThrow(
-      "only a synthesis",
-    );
+    expect(() => decide({ outcome: "DONE", workspaces: [API] }, ctx("resolve"))).toThrow("only a synthesis");
     expect(() => decide({ outcome: "NO_OP", nodes: [node("a")] }, ctx("plan"))).toThrow("must not carry nodes");
   });
 
@@ -73,21 +93,40 @@ describe("decide", () => {
     expect(() => decide({ outcome: "DONE", nodes: [node("fix")] }, ctx("synthesis", { replansLeft: 0 }))).toThrow("no replans are left");
   });
 
-  it("lets a synthesis create the workspace, and replan code-writing nodes with it", () => {
-    const workspace = { repository: "r", base_branch: "main", integration_branch: "feature/x" };
-    expect(decide({ outcome: "DONE", stage_result: "PASS", workspace }, ctx("synthesis"))).toEqual({ outcome: "DONE", stage_result: "PASS", workspace });
-    expect(decide({ outcome: "DONE", nodes: [node("w", { writes_code: true })], workspace }, ctx("synthesis"))).toMatchObject({ workspace });
-    expect(() => decide({ outcome: "DONE", nodes: [node("w", { writes_code: true })] }, ctx("synthesis"))).toThrow("no workspace yet");
+  it("lets a synthesis create the workspaces, and replan code-writing nodes in them", () => {
+    const workspaces = [API, WEB];
+    expect(decide({ outcome: "DONE", stage_result: "PASS", workspaces }, ctx("synthesis"))).toEqual({ outcome: "DONE", stage_result: "PASS", workspaces });
+    const nodes = [node("w", { writes_code: true, repository: WEB.repository })];
+    expect(decide({ outcome: "DONE", nodes, workspaces }, ctx("synthesis"))).toMatchObject({ workspaces, nodes });
+    expect(() => decide({ outcome: "DONE", nodes }, ctx("synthesis"))).toThrow("no workspaces yet");
+    expect(() => decide({ outcome: "DONE", nodes, workspaces: [API] }, ctx("synthesis"))).toThrow("not a repository of the run");
   });
 
-  it("ignores a workspace equal to the run's and rejects a different one", () => {
-    const runWorkspace = { repository: "r", base_branch: "main", integration_branch: "feature/x" };
-    expect(decide({ outcome: "DONE", stage_result: "PASS", workspace: runWorkspace }, ctx("synthesis", { runWorkspace }))).toEqual({
+  it("checks the set rules: unique repositories and one integration branch name", () => {
+    expect(() => decide({ outcome: "DONE", stage_result: "PASS", workspaces: [API, API] }, ctx("synthesis"))).toThrow("appears twice");
+    expect(() => decide({ outcome: "DONE", stage_result: "PASS", workspaces: [API, { ...WEB, integration_branch: "feature/y" }] }, ctx("synthesis"))).toThrow(
+      "same integration_branch",
+    );
+  });
+
+  it("ignores workspaces equal to the run's set (in any order) and rejects a different set", () => {
+    const runWorkspaces = [API, WEB];
+    expect(decide({ outcome: "DONE", stage_result: "PASS", workspaces: [WEB, API] }, ctx("synthesis", { runWorkspaces }))).toEqual({
       outcome: "DONE",
       stage_result: "PASS",
     });
-    expect(() =>
-      decide({ outcome: "DONE", stage_result: "PASS", workspace: { ...runWorkspace, integration_branch: "other" } }, ctx("synthesis", { runWorkspace })),
-    ).toThrow("already has a workspace");
+    for (const workspaces of [[API], [API, { ...WEB, base_branch: "main" }], [API, WEB, { ...WEB, repository: "git@h:acme/docs.git" }]]) {
+      expect(() => decide({ outcome: "DONE", stage_result: "PASS", workspaces }, ctx("synthesis", { runWorkspaces }))).toThrow("change of scope");
+    }
+  });
+
+  it("validates plan node repositories against the run's workspaces", () => {
+    const runWorkspaces = [API];
+    expect(decide({ outcome: "DONE", nodes: [node("a", { writes_code: true, repository: API.repository })] }, ctx("plan", { runWorkspaces }))).toMatchObject({
+      outcome: "DONE",
+    });
+    expect(() => decide({ outcome: "DONE", nodes: [node("a", { writes_code: true, repository: WEB.repository })] }, ctx("plan", { runWorkspaces }))).toThrow(
+      "not a repository of the run",
+    );
   });
 });

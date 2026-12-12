@@ -9,12 +9,22 @@ const BASE = "2".repeat(40);
 const START = "3".repeat(40);
 const CONFLICTED = "4".repeat(40);
 
+const WEB_HEAD = "5".repeat(40);
+const WEB_BASE = "6".repeat(40);
+
 const workspace = {
   repository: "git@example.com:acme/app.git",
   base_branch: "main",
   base_commit: BASE,
   integration_branch: "feature/login",
   integration_head: HEAD,
+};
+const web = {
+  repository: "https://example.com/acme/web.git",
+  base_branch: "develop",
+  base_commit: WEB_BASE,
+  integration_branch: "feature/login",
+  integration_head: WEB_HEAD,
 };
 
 function context(extra: Partial<PromptContext>): PromptContext {
@@ -29,7 +39,8 @@ function context(extra: Partial<PromptContext>): PromptContext {
     workdir: "/home/u/.ginkgo/data/worktrees/A",
     workspaces: ["/home/u/workspace"],
     git: { mode: "none" },
-    workspace: null,
+    runWorkspaces: [],
+    stepWorkspace: null,
     replansLeft: 2,
     maxPlanSteps: 50,
     isLastStage: false,
@@ -60,7 +71,8 @@ describe("prompt assembly", () => {
     const text = await assemblePrompt(
       context({
         git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START, resumedFrom: null },
-        workspace,
+        runWorkspaces: [workspace, web],
+        stepWorkspace: workspace,
         instruction: "Add the login endpoint.",
         actions: [
           { id: "commit-convention", content: "Use conventional commits." },
@@ -75,23 +87,28 @@ describe("prompt assembly", () => {
     const text = await assemblePrompt(
       context({
         git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START, resumedFrom: HEAD },
-        workspace,
+        runWorkspaces: [workspace],
+        stepWorkspace: workspace,
         instruction: "Add the login endpoint.",
       }),
     );
     expect(text).toContain(
-      `starting at commit \`${START}\`. An earlier attempt of this step committed work on this branch before it asked the user, so the branch is at \`${HEAD}\`.`,
+      `starting at commit \`${START}\`. An earlier attempt of this step committed work on this branch of \`${workspace.repository}\` before it asked the user, so the branch is at \`${HEAD}\`.`,
     );
   });
 
-  it("synthesis of the last stage with a workspace", async () => {
+  it("synthesis of the last stage of a two-repository run, in its read-only folder", async () => {
     const text = await assemblePrompt(
       context({
         stepType: "synthesis",
         stepId: "deliver.synthesis",
         stageId: "deliver",
-        git: { mode: "read", integrationHead: HEAD },
-        workspace,
+        workdir: "/home/u/.ginkgo/data/worktrees/A",
+        git: { mode: "read" },
+        runWorkspaces: [
+          { ...workspace, folder: "/home/u/.ginkgo/data/worktrees/A/app" },
+          { ...web, folder: "/home/u/.ginkgo/data/worktrees/A/web" },
+        ],
         isLastStage: true,
         instruction: "Summarize the delivery.",
       }),
@@ -99,10 +116,29 @@ describe("prompt assembly", () => {
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "synthesis-last.md"));
   });
 
-  it("synthesis that may create the workspace", async () => {
+  it("synthesis that may create the workspaces", async () => {
     const text = await assemblePrompt(context({ stepType: "synthesis", stepId: "intake.synthesis", stageId: "intake", instruction: "Close intake." }));
-    expect(text).toContain("add `workspace` to a `DONE` decision");
+    expect(text).toContain("add `workspaces` to a `DONE` decision, listing every repository at once");
+    expect(text).toContain("The run has no repository workspace yet.");
     expect(text).toContain("Later stages read your `result.md` as `stages/intake.md`.");
+  });
+
+  it("lists every repository with its folder for a read-only step, and names the step's repository for a code step", async () => {
+    const read = await assemblePrompt(context({ git: { mode: "read" }, runWorkspaces: [{ ...workspace, folder: "/w/A/app" }] }));
+    expect(read).toContain(
+      `- \`${workspace.repository}\`: base branch \`main\` at \`${BASE}\`, integration branch \`feature/login\` at integration head \`${HEAD}\`; read-only worktree at \`/w/A/app\``,
+    );
+    expect(read).toContain("one detached Git worktree per repository of the run");
+    const write = await assemblePrompt(
+      context({
+        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.web", startCommit: WEB_HEAD, resumedFrom: null },
+        runWorkspaces: [workspace, web],
+        stepWorkspace: web,
+      }),
+    );
+    expect(write).toContain(`This step changes one repository, \`${web.repository}\``);
+    expect(write).toContain(`- \`${workspace.repository}\`: base branch`);
+    expect(write).not.toContain("read-only worktree at");
   });
 
   it("resolve step", async () => {
@@ -111,7 +147,8 @@ describe("prompt assembly", () => {
         stepType: "resolve",
         stepId: "implement.api.resolve-1",
         git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api.resolve-1", startCommit: HEAD, resumedFrom: null },
-        workspace,
+        runWorkspaces: [workspace],
+        stepWorkspace: workspace,
         resolve: { stepId: "implement.api", branch: "ginkgo/run-1/implement.api", head: CONFLICTED },
         instruction: null,
       }),

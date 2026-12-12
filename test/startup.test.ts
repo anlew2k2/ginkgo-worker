@@ -19,7 +19,10 @@ import { FakeEngine } from "./helpers/fakeEngine.ts";
 
 let home: TempHome;
 let out: string[];
-const fetchMeta: typeof fetch = async () => Response.json({ api_version: "2.0", server_commit: "x", workflows_url: "http://w" });
+const metaOf =
+  (apiVersion: string): typeof fetch =>
+  async () =>
+    Response.json({ api_version: apiVersion, server_commit: "x", workflows_url: "http://w" });
 
 beforeEach(async () => {
   home = await tempHome();
@@ -55,8 +58,10 @@ describe("start checks", () => {
     await writeSettings(home, { url: "http://127.0.0.1:1", token: "gk_w_token-1", providers: ["fixture"] });
     expect(await startCommand(env())).toBe(1);
     expect(out.join()).toContain("/api/v1/meta failed");
-    expect(await startCommand(env({ fetch: fetchMeta }))).toBe(1);
-    expect(out.at(-1)).toContain("not compatible");
+    for (const apiVersion of ["1.0", "3.0"]) {
+      expect(await startCommand(env({ fetch: metaOf(apiVersion) }))).toBe(1);
+      expect(out.at(-1)).toContain(`server API ${apiVersion} is not compatible`);
+    }
   });
 
   it("refuses to start while another worker of this home is alive", async () => {

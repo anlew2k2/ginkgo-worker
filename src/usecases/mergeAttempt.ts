@@ -1,4 +1,5 @@
-// A claimed MERGE job (G2): run the merge loop and complete DONE, or FAILED with its cause.
+// A claimed MERGE job (G2, MR5): run the merge loop over every repository of the run and complete DONE, or FAILED
+// with its cause.
 import { join } from "node:path";
 import type { Claim } from "../client/decode.ts";
 import { AttemptFailure } from "../domain/failure.ts";
@@ -6,20 +7,18 @@ import type { AttemptHandle, JobResult } from "./attempt.ts";
 import type { WorkerContext } from "./context.ts";
 import { runMergeJob } from "./mergeJob.ts";
 
-/** Steps handled per MERGE claim at most (G3). */
+/** Steps handled per MERGE claim at most, across every repository of the run (G3, H8). */
 export const MERGE_STEPS_PER_CLAIM = 20;
 
 export async function runMergeAttempt(ctx: WorkerContext, claim: Claim, handle: AttemptHandle): Promise<JobResult> {
-  const workspace = claim.run.workspace;
   const merge = claim.merge;
-  if (!workspace || !merge) throw new AttemptFailure("HARNESS", "a MERGE claim without a run workspace or merge state");
+  if (!merge) throw new AttemptFailure("HARNESS", "a MERGE claim without merge state");
   const report = await runMergeJob({
     attemptId: claim.attempt_id,
-    workspace,
     merge,
     server: ctx.api,
     location: { workspaces: ctx.live().settings.worker.workspaces, reposDir: ctx.paths.repos },
-    integrationDir: join(ctx.paths.worktrees, `${claim.attempt_id}-integration`),
+    integrationDir: (position) => join(ctx.paths.worktrees, `${claim.attempt_id}-integration-${position}`),
     retry: { delaysMs: ctx.timings.retryDelaysMs, signal: handle.signal },
     maxSteps: MERGE_STEPS_PER_CLAIM,
     log: ctx.log,

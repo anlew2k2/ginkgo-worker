@@ -1,8 +1,11 @@
-// A small in-memory engine with the server rules the worker relies on (protocol.md §6-§10), typed by the
-// generated contract. Enough for one run of the sample workflow: readiness, plan nodes, stage transitions,
-// workspace, merge marking, MERGE jobs, conflicts with RESOLVE steps, retries and branch delivery.
+// A small in-memory engine with the server rules the worker relies on (protocol.md §6-§10, API 2.0), typed by the
+// generated contract. Enough for one run of the sample workflow: readiness, plan nodes with repositories, stage
+// transitions, the workspace set and its intent, merge marking per repository, MERGE jobs, conflicts with RESOLVE
+// steps, retries and branch delivery per repository.
+import { ApiError } from "../../src/client/api.ts";
 import type { components } from "../../src/client/generated/openapi.ts";
 import { FakeMergeServer } from "./fakeMergeServer.ts";
+import { completionError, sameSet, setRuleError } from "./fakeRules.ts";
 
 type S = components["schemas"];
 
@@ -20,6 +23,7 @@ interface EngineStep {
   instruction_step_id: string | null;
   depends_on: string[];
   writes_code: boolean;
+  repository: string | null;
   actions: string[];
   content: string | null;
   status: S["StepStatus"];
@@ -41,10 +45,10 @@ export class FakeEngine {
   readonly taskId = "0193f000-0000-7000-8000-000000000002";
   status: S["RunStatus"] = "RUNNING";
   reason: S["ReasonCode"] | null = null;
-  workspace: S["Workspace"] | null = null;
+  workspaces: S["Workspace"][] = [];
   intent: S["Intent"] | null = null;
   merge: FakeMergeServer | null = null;
-  delivered: S["BranchDelivered"] | null = null;
+  delivered: S["BranchDelivered"][] = [];
   readonly steps: EngineStep[] = [];
   readonly stageResults = new Map<string, string>();
   readonly completions: { attempt: string; step: string | null; body: S["Completion"] }[] = [];
@@ -92,6 +96,7 @@ export class FakeEngine {
         instruction_step_id: def.id,
         depends_on: (def.depends_on ?? []).map((d) => `${stage.id}.${d}`),
         writes_code: def.writes_code ?? false,
+        repository: null,
         actions: def.actions ?? [],
         content: null,
         status: "PENDING",
@@ -118,7 +123,7 @@ export class FakeEngine {
   }
 
   private readiness(): void {
-    const pendingMerge = [...(this.merge?.steps.values() ?? [])].some((s) => s.state === "PENDING");
+    const pendingMerge = this.merge?.anyPending() ?? false;
     for (const step of this.steps.filter((s) => s.status === "PENDING" && s.stage === this.stage().id)) {
       if (step.type !== "synthesis") {
         if (step.depends_on.every((d) => this.satisfied(d))) step.status = "READY";
@@ -149,15 +154,15 @@ export class FakeEngine {
   }
 
   private runClaim(): S["ClaimRun"] {
-    const head = this.merge?.integrationHead;
+    const merge = this.merge;
     return {
       run_id: this.runId,
       task_id: this.taskId,
       workflow_slug: this.workflow.slug,
       workflow_version: this.workflow.version,
       workflow_hash: this.workflow.hash,
-      workspace: this.workspace && head ? { ...this.workspace, integration_head: head } : null,
-      intent: this.workspace ? null : this.intent,
+      workspaces: merge ? this.workspaces.map((ws) => ({ ...ws, integration_head: merge.repo(ws.repository).integrationHead })) : [],
+      intent: this.workspaces.length > 0 ? null : this.intent,
     };
   }
 
@@ -171,7 +176,7 @@ export class FakeEngine {
       step_timeout_minutes: this.limits.step_timeout_minutes,
     };
     const merge = this.merge?.state();
-    if (merge && merge.pending.length > 0 && !this.mergeRunning) {
+    if (merge && this.merge?.anyPending() && !this.mergeRunning) {
       this.mergeRunning = true;
       this.attempts.set(id, { id, kind: "MERGE", step: null, inputs: [] });
       return { attempt_id: id, kind: "MERGE", lease_expires_at: lease, run: this.runClaim(), step: null, limits, inputs: [], merge };
@@ -182,7 +187,9 @@ export class FakeEngine {
       return null;
     }
     step.status = "RUNNING";
-    if (step.writes_code && step.start_commit === null && this.merge) step.start_commit = this.merge.integrationHead;
+    // H6: a declared code-writing step gets the run's only repository at its first claim.
+    if (step.writes_code && step.repository === null && this.workspaces.length === 1) step.repository = this.workspaces[0]?.repository ?? null;
+    if (step.repository !== null && step.start_commit === null && this.merge) step.start_commit = this.merge.repo(step.repository).integrationHead;
     const inputs = this.inputsFor(step);
     this.attempts.set(id, { id, kind: "STEP", step: step.key, inputs });
     return {
@@ -201,9 +208,10 @@ export class FakeEngine {
         instruction_step_id: step.instruction_step_id,
         depends_on: step.depends_on,
         writes_code: step.writes_code,
+        repository: step.repository,
         actions: step.actions,
         content: step.content,
-        start_commit: step.writes_code ? step.start_commit : null,
+        start_commit: step.repository !== null ? step.start_commit : null,
         resolves: step.resolves,
       },
       limits,
@@ -228,9 +236,19 @@ export class FakeEngine {
     return null;
   }
 
-  recordIntent(attemptId: string, ws: S["Workspace"]): S["Intent"] | "WORKSPACE_ALREADY_SET" {
-    if (this.workspace) return "WORKSPACE_ALREADY_SET";
-    this.intent = { ...ws, step_id: this.attempts.get(attemptId)?.step ?? "", recorded_at: new Date().toISOString() };
+  readonly intentCalls: S["Workspace"][][] = [];
+
+  /** POST intents (protocol.md §7a): synthesis STEP attempts only; set rules; idempotent per step; last one wins. */
+  recordIntent(attemptId: string, workspaces: S["Workspace"][]): S["Intent"] {
+    this.intentCalls.push(workspaces);
+    const attempt = this.attempts.get(attemptId);
+    const step = attempt?.step ? this.find(attempt.step) : null;
+    if (attempt?.kind !== "STEP" || step?.type !== "synthesis") throw new ApiError(409, "INVALID_STATE", "not a synthesis attempt");
+    const rule = setRuleError(workspaces);
+    if (rule) throw rule;
+    if (this.workspaces.length > 0) throw new ApiError(409, "WORKSPACE_ALREADY_SET", "the run has workspaces");
+    if (this.intent?.step_id === step.key && sameSet(this.intent.workspaces, workspaces)) return this.intent;
+    this.intent = { step_id: step.key, recorded_at: new Date().toISOString(), workspaces };
     return this.intent;
   }
 
@@ -247,6 +265,7 @@ export class FakeEngine {
       instruction_step_id: null,
       depends_on: [],
       writes_code: true,
+      repository: branch.repository,
       actions: [],
       content: null,
       status: "PENDING",
@@ -264,9 +283,24 @@ export class FakeEngine {
     this.readiness();
   }
 
+  /** Rejected completions (400/409): the attempt stays RUNNING, as on the server. */
+  readonly rejected: { attempt: string; body: S["Completion"]; error: string }[] = [];
+
   complete(attemptId: string, body: S["Completion"]): S["CompletionAck"] | "LEASE_LOST" {
     const attempt = this.attempts.get(attemptId);
     if (!attempt) return "LEASE_LOST";
+    const step = attempt.step ? this.find(attempt.step) : null;
+    const error = completionError(body, {
+      kind: attempt.kind,
+      stepType: step?.type ?? null,
+      runWorkspaces: this.workspaces,
+      intent: this.intent,
+      stepId: step?.key ?? null,
+    });
+    if (error) {
+      this.rejected.push({ attempt: attemptId, body, error: error.message });
+      throw error;
+    }
     this.attempts.delete(attemptId);
     this.completions.push({ attempt: attemptId, step: attempt.step, body });
     if (attempt.kind === "MERGE") {
@@ -275,7 +309,7 @@ export class FakeEngine {
       this.readiness();
       return { attempt_id: attemptId, status: body.outcome === "DONE" ? "DONE" : "FAILED", step_status: null, run_status: this.status, question_number: null };
     }
-    const step = this.find(attempt.step ?? "");
+    if (!step) throw new Error("a STEP attempt without a step");
     this.applyStep(step, body);
     this.readiness();
     return { attempt_id: attemptId, status: body.outcome, step_status: step.status, run_status: this.status, question_number: null };
@@ -296,14 +330,17 @@ export class FakeEngine {
     }
     step.status = body.outcome;
     step.result_md = body.result_md;
-    if (body.workspace) {
-      this.workspace = body.workspace;
-      this.merge = new FakeMergeServer(body.workspace.base_commit);
+    // Workspaces are applied before nodes, so nodes can name the repositories they create (protocol.md §8).
+    if (body.workspaces) {
+      this.workspaces = body.workspaces;
+      this.intent = null;
+      this.merge = new FakeMergeServer(body.workspaces.map((ws) => ({ ...ws, integration_head: ws.base_commit })));
     }
     const head = body.git?.head_commit;
-    if (head && this.merge && head !== step.start_commit) this.merge.addPending(step.key, `ginkgo/${this.runId}/${step.key}`, head);
-    if (body.git?.branch_delivered) {
-      this.delivered = body.git.branch_delivered;
+    if (head && this.merge && step.repository !== null && head !== step.start_commit)
+      this.merge.addPending(step.key, `ginkgo/${this.runId}/${step.key}`, head, step.repository);
+    if (body.git?.branches_delivered) {
+      this.delivered = body.git.branches_delivered;
       this.reason = "BRANCH_DELIVERED";
     }
     for (const node of body.nodes ?? []) {
@@ -316,6 +353,7 @@ export class FakeEngine {
         instruction_step_id: null,
         depends_on: (node.depends_on ?? []).map((d) => `${step.stage}.${d}`),
         writes_code: node.writes_code ?? false,
+        repository: node.repository ?? null,
         actions: node.actions ?? [],
         content: node.content,
         status: "PENDING",

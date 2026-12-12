@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decodeMergeState } from "../../src/client/decode.ts";
 import { addWorktree, deleteRemoteBranch, resetWorktree, validIntegrationBranch } from "../../src/services/git/repo.ts";
 import { providerEnv } from "../../src/services/providers/common.ts";
+import { prepareReadFolder } from "../../src/usecases/readFolder.ts";
 import { removeLeftoverWorktrees } from "../../src/usecases/startup.ts";
 import { prepareCodeWorktree } from "../../src/usecases/stepBranch.ts";
 import { createOrigin, pushCommit, remoteHead, sh, type GitFixture } from "../helpers/git.ts";
@@ -100,9 +101,20 @@ describe("remote branch deletion guard (review 9)", () => {
 
   it("rejects merge state whose pending branch is not a step branch", () => {
     const sha = "a".repeat(40);
-    const state = (branch: string) => ({ integration_head: sha, pending_merge: null, pending: [{ step_id: "impl.a", branch, head_commit: sha }] });
-    expect(() => decodeMergeState(state("main"))).toThrow("merge.pending[0].branch");
-    expect(decodeMergeState(state("ginkgo/0193f000-0000-7000-8000-000000000001/impl.a")).pending).toHaveLength(1);
+    const state = (branch: string) => ({
+      repositories: [
+        {
+          repository: "r",
+          integration_branch: "feature/x",
+          integration_head: sha,
+          pending_merge: null,
+          pending: [{ step_id: "impl.a", branch, head_commit: sha }],
+        },
+      ],
+    });
+    expect(() => decodeMergeState(state("main"))).toThrow("merge.repositories[0].pending[0].branch");
+    expect(decodeMergeState(state("ginkgo/0193f000-0000-7000-8000-000000000001/impl.a")).repositories[0]?.pending).toHaveLength(1);
+    expect(() => decodeMergeState({ repositories: [] })).toThrow("merge.repositories");
   });
 });
 
@@ -118,5 +130,16 @@ describe("agent push guard (review 12)", () => {
     expect(remoteHead(fx, "agent-pushed")).toBeNull();
     sh(wt.path, ["push", "--quiet", "origin", "HEAD:refs/heads/ginkgo/run-1/impl.api"]);
     expect(remoteHead(fx, "ginkgo/run-1/impl.api")).not.toBeNull();
+  });
+});
+
+describe("leftover read-only folders (MR8)", () => {
+  it("startup unregisters every worktree of a read-only step's folder", async () => {
+    const dir = join(fx.root, "worktrees");
+    await prepareReadFolder([workspace()], join(dir, "attempt-9"), { workspaces: [fx.root], reposDir: join(fx.root, "repos") }, { delaysMs: [] });
+    expect(sh(fx.seed, ["worktree", "list", "--porcelain"])).toContain("attempt-9");
+    expect(await removeLeftoverWorktrees(dir)).toBe(1);
+    expect(sh(fx.seed, ["worktree", "list", "--porcelain"])).not.toContain("attempt-9");
+    expect(await import("node:fs/promises").then((fs) => fs.readdir(dir))).toEqual([]);
   });
 });

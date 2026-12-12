@@ -53,7 +53,7 @@ describe.skipIf(!LIVE)("live providers", () => {
           resultPath: result,
           deadline: Date.now() + 300_000,
           signal: new AbortController().signal,
-          resetTo: null,
+          resets: [],
         },
       );
       const text = await readIfExists(result);

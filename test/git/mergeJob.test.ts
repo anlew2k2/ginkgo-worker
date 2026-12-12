@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { RunWorkspace } from "../../src/client/decode.ts";
 import { AttemptFailure } from "../../src/domain/failure.ts";
 import { silentLogger } from "../../src/lib/log.ts";
 import { runMergeJob, type MergeJobInput } from "../../src/usecases/mergeJob.ts";
@@ -9,32 +8,29 @@ import { FakeMergeServer } from "../helpers/fakeMergeServer.ts";
 import { createOrigin, pushCommit, remoteHead, sh, type GitFixture } from "../helpers/git.ts";
 
 let fx: GitFixture;
-let ws: RunWorkspace;
 let server: FakeMergeServer;
 
 beforeEach(async () => {
   fx = await createOrigin();
   sh(fx.seed, ["push", "--quiet", "origin", `${fx.base}:refs/heads/feature/x`]);
-  ws = { repository: fx.origin, base_branch: "main", base_commit: fx.base, integration_branch: "feature/x", integration_head: fx.base };
-  server = new FakeMergeServer(fx.base);
+  server = new FakeMergeServer([{ repository: fx.origin, integration_branch: "feature/x", integration_head: fx.base }]);
 });
 afterEach(() => fx.cleanup());
 
-async function step(stepId: string, files: Record<string, string>, from = fx.base): Promise<string> {
+async function step(stepId: string, files: Record<string, string>, from = fx.base, repo: GitFixture = fx): Promise<string> {
   const branch = `ginkgo/run-1/${stepId}`;
-  const head = await pushCommit(fx, from, branch, files, stepId);
-  server.addPending(stepId, branch, head);
+  const head = await pushCommit(repo, from, branch, files, stepId);
+  server.addPending(stepId, branch, head, repo.origin);
   return head;
 }
 
 function job(extra: Partial<MergeJobInput> = {}): Promise<unknown> {
   return runMergeJob({
     attemptId: "m1",
-    workspace: ws,
     merge: server.state(),
     server,
     location: { workspaces: [], reposDir: join(fx.root, "repos") },
-    integrationDir: join(fx.root, "integration"),
+    integrationDir: (position) => join(fx.root, `integration-${position}`),
     retry: { delaysMs: [] },
     maxSteps: 20,
     log: silentLogger,
@@ -73,7 +69,7 @@ describe("merge loop (G2, G3)", () => {
     await step("impl.a", { "a.txt": "a\n" });
     await step("impl.b", { "b.txt": "b\n" });
     expect(await job({ maxSteps: 1 })).toEqual({ merged: ["impl.a"], adopted: [], conflicts: [] });
-    expect(server.state().pending.map((p) => p.step_id)).toEqual(["impl.b"]);
+    expect(server.state().repositories[0]?.pending.map((p) => p.step_id)).toEqual(["impl.b"]);
   });
 
   it("adopts when origin equals pending_merge.head (pushed but not recorded)", async () => {
@@ -143,8 +139,9 @@ describe("merge loop (G2, G3)", () => {
   });
 
   it("reports NO_ACCESS when origin cannot be read", async () => {
-    await step("impl.a", { "a.txt": "a\n" });
-    ws = { ...ws, repository: join(fx.root, "gone.git") };
+    const gone = join(fx.root, "gone.git");
+    server = new FakeMergeServer([{ repository: gone, integration_branch: "feature/x", integration_head: fx.base }]);
+    server.addPending("impl.a", "ginkgo/run-1/impl.a", fx.base, gone);
     expect((await failure(job())).failureCause).toBe("NO_ACCESS");
   });
 
@@ -156,5 +153,82 @@ describe("merge loop (G2, G3)", () => {
     sh(fx.seed, ["fetch", "--quiet", "--prune", "origin"]);
     const refs = sh(fx.seed, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/ginkgo/"]);
     expect(refs.trim()).toBe("");
+  });
+});
+
+describe("merge loop over two repositories (MR5)", () => {
+  let web: GitFixture;
+
+  beforeEach(async () => {
+    web = await createOrigin();
+    sh(web.seed, ["push", "--quiet", "origin", `${web.base}:refs/heads/feature/x`]);
+    server = new FakeMergeServer([
+      { repository: fx.origin, integration_branch: "feature/x", integration_head: fx.base },
+      { repository: web.origin, integration_branch: "feature/x", integration_head: web.base },
+    ]);
+  });
+  afterEach(() => web.cleanup());
+
+  it("merges steps queued alternately in both repositories, each into its own integration branch", async () => {
+    await step("impl.api-1", { "api1.txt": "1\n" });
+    const w1 = await step("impl.web-1", { "web1.txt": "1\n" }, web.base, web);
+    await step("impl.api-2", { "api2.txt": "2\n" });
+    const w2 = await step("impl.web-2", { "web2.txt": "2\n" }, web.base, web);
+    const report = await job();
+    expect(report).toEqual({ merged: ["impl.api-1", "impl.api-2", "impl.web-1", "impl.web-2"], adopted: [], conflicts: [] });
+    expect(server.calls).toEqual([
+      "pending-merge impl.api-1",
+      "merged impl.api-1",
+      "pending-merge impl.api-2",
+      "merged impl.api-2",
+      "pending-merge impl.web-1",
+      "merged impl.web-1",
+      "pending-merge impl.web-2",
+      "merged impl.web-2",
+    ]);
+    expect(remoteHead(fx, "feature/x")).toBe(server.repo(fx.origin).integrationHead);
+    expect(remoteHead(web, "feature/x")).toBe(server.repo(web.origin).integrationHead);
+    sh(web.seed, ["fetch", "--quiet", "origin"]);
+    for (const head of [w1, w2]) expect(sh(web.seed, ["merge-base", "--is-ancestor", head, server.repo(web.origin).integrationHead])).toBe("");
+    sh(fx.seed, ["fetch", "--quiet", "origin"]);
+    expect(() => sh(fx.seed, ["cat-file", "-e", `${w1}^{commit}`])).toThrow("Command failed");
+  });
+
+  it("counts maxSteps across repositories", async () => {
+    await step("impl.api-1", { "api1.txt": "1\n" });
+    await step("impl.web-1", { "web1.txt": "1\n" }, web.base, web);
+    await step("impl.web-2", { "web2.txt": "2\n" }, web.base, web);
+    expect(await job({ maxSteps: 2 })).toEqual({ merged: ["impl.api-1", "impl.web-1"], adopted: [], conflicts: [] });
+    expect(server.state().repositories.map((r) => r.pending.map((p) => p.step_id))).toEqual([[], ["impl.web-2"]]);
+  });
+
+  it("reports a conflict in the repository where it happened; the RESOLVE step inherits that repository", async () => {
+    await step("impl.api-1", { "shared.txt": "api one\n" });
+    await step("impl.web-1", { "shared.txt": "web one\n" }, web.base, web);
+    await step("impl.web-2", { "shared.txt": "web two\n" }, web.base, web);
+    const report = await job();
+    expect(report).toEqual({ merged: ["impl.api-1", "impl.web-1"], adopted: [], conflicts: ["impl.web-2"] });
+    expect(server.resolves).toEqual([
+      { resolve_step_id: "impl.web-2.resolve-1", repository: web.origin, resolves: expect.objectContaining({ step_id: "impl.web-2" }) },
+    ]);
+    expect(server.repo(web.origin).pendingMergeValue).toBeNull();
+    expect(remoteHead(fx, "feature/x")).toBe(server.repo(fx.origin).integrationHead);
+  });
+
+  it("names the second repository when its integration branch diverged, after merging the first", async () => {
+    await step("impl.api-1", { "api1.txt": "1\n" });
+    await step("impl.web-1", { "web1.txt": "1\n" }, web.base, web);
+    await pushCommit(web, web.base, "feature/x", { "rogue.txt": "rogue\n" });
+    const error = await failure(job());
+    expect(error.failureCause).toBe("INTEGRATION_DIVERGED");
+    expect(error.detail).toContain(`of ${web.origin}`);
+    expect(server.calls).toEqual(["pending-merge impl.api-1", "merged impl.api-1"]);
+  });
+
+  it("refuses a compare-and-set whose base is the other repository's head (INTEGRATION_HEAD_MISMATCH)", async () => {
+    const w = await step("impl.web-1", { "web1.txt": "1\n" }, web.base, web);
+    await expect(server.pendingMerge("m1", { step_id: "impl.web-1", head: w, base: fx.base })).rejects.toMatchObject({ code: "INTEGRATION_HEAD_MISMATCH" });
+    await expect(server.pendingMerge("m1", { step_id: "impl.web-1", head: w, base: web.base })).resolves.toBeDefined();
+    expect(server.repo(fx.origin).pendingMergeValue).toBeNull();
   });
 });

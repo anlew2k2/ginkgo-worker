@@ -79,7 +79,7 @@ function decision(info: StepInfo, entry: FixtureEntry): Record<string, unknown> 
   if (entry.nodes !== undefined) out.nodes = entry.nodes;
   if (entry.stage_result !== undefined) out.stage_result = entry.stage_result;
   else if (info.type === "synthesis" && entry.outcome === "DONE" && entry.nodes === undefined) out.stage_result = "PASS";
-  if (entry.workspace !== undefined) out.workspace = entry.workspace;
+  if (entry.workspaces !== undefined) out.workspaces = entry.workspaces;
   return out;
 }
 

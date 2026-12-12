@@ -1,6 +1,9 @@
 // Finding the checkout of a workspace repository: a checkout below `worker.workspaces` whose `origin` URL
 // matches (searched a few folders deep, never following symlinks), else a clone kept under data/repos/.
 // Existing user checkouts are never changed except for remote-tracking refs and engine worktrees.
+// The scan (folders and their origins) is cached in the process per workspace list (MR11): a run touches several
+// repositories per attempt, and walking the parent workspaces each time is slow. A miss, or a cached checkout
+// whose origin no longer matches, scans again once before cloning; `clearCheckoutCache` drops it (SIGHUP).
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -93,6 +96,64 @@ export function cloneFolder(reposDir: string, url: string): string {
   return join(reposDir, `${name}-${hash}`);
 }
 
+interface ScannedCheckout {
+  path: string;
+  origin: string | null;
+}
+
+const scans = new Map<string, Promise<ScannedCheckout[]>>();
+let scanCount = 0;
+
+async function scan(workspaces: readonly string[]): Promise<ScannedCheckout[]> {
+  scanCount++;
+  const found: ScannedCheckout[] = [];
+  for (const path of await listCheckouts(workspaces)) found.push({ path, origin: await originOf(path) });
+  return found;
+}
+
+/** The cached scan of `workspaces`, or a fresh one; concurrent callers share one scan, a failed scan is not kept. */
+function scanned(workspaces: readonly string[], fresh: boolean): Promise<ScannedCheckout[]> {
+  const key = JSON.stringify(workspaces);
+  const cached = scans.get(key);
+  if (cached && !fresh) return cached;
+  const next = scan(workspaces);
+  scans.set(key, next);
+  next.catch(() => {
+    if (scans.get(key) === next) scans.delete(key);
+  });
+  return next;
+}
+
+/** Forget every cached scan, for example after `worker.workspaces` changed (SIGHUP). */
+export function clearCheckoutCache(): void {
+  scans.clear();
+}
+
+/** Scans run so far in this process (tests observe the cache through it). */
+export function checkoutScans(): number {
+  return scanCount;
+}
+
+function matchCheckout(checkouts: readonly ScannedCheckout[], repository: string): ScannedCheckout | null {
+  const wanted = normalizeRemote(repository);
+  const byOrigin = checkouts.find((c) => c.origin !== null && normalizeRemote(c.origin) === wanted);
+  if (byOrigin) return byOrigin;
+  if (!isBareName(repository)) return null;
+  return checkouts.find((c) => c.origin !== null && basename(c.path) === repository) ?? null;
+}
+
+/** A cached match is used only while the folder is still a checkout with the origin seen at scan time. */
+async function stillValid(checkout: ScannedCheckout): Promise<boolean> {
+  return checkout.origin !== null && (await isCheckout(checkout.path)) && (await originOf(checkout.path)) === checkout.origin;
+}
+
+async function findCheckout(repository: string, workspaces: readonly string[]): Promise<ResolvedCheckout | null> {
+  const cached = matchCheckout(await scanned(workspaces, false), repository);
+  if (cached?.origin && (await stillValid(cached))) return { path: cached.path, url: cached.origin, cloned: false };
+  const rescanned = matchCheckout(await scanned(workspaces, true), repository);
+  return rescanned?.origin ? { path: rescanned.path, url: rescanned.origin, cloned: false } : null;
+}
+
 /**
  * The checkout for `repository`: a checkout in the workspaces whose origin matches, else the clone in
  * data/repos/ (cloned on first use). A bare name matches a workspace checkout of that folder name.
@@ -100,18 +161,8 @@ export function cloneFolder(reposDir: string, url: string): string {
  */
 export async function resolveCheckout(repository: string, workspaces: readonly string[], reposDir: string): Promise<ResolvedCheckout> {
   if (unsafeRepositoryUrl(repository)) throw new Error(`unsafe repository URL ${JSON.stringify(repository)}`);
-  const wanted = normalizeRemote(repository);
-  const checkouts = await listCheckouts(workspaces);
-  for (const dir of checkouts) {
-    const origin = await originOf(dir);
-    if (origin !== null && normalizeRemote(origin) === wanted) return { path: dir, url: origin, cloned: false };
-  }
-  if (isBareName(repository)) {
-    for (const dir of checkouts) {
-      const origin = await originOf(dir);
-      if (origin !== null && basename(dir) === repository) return { path: dir, url: origin, cloned: false };
-    }
-  }
+  const found = await findCheckout(repository, workspaces);
+  if (found) return found;
   const target = cloneFolder(reposDir, repository);
   // Concurrent attempts of a new repository must not clone into the same folder, nor use a clone still in progress.
   return withCheckoutLock(target, async () => {

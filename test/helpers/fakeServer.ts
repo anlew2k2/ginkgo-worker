@@ -88,7 +88,7 @@ export class FakeServer {
       workerVersion: typeof req.headers["x-worker-version"] === "string" ? req.headers["x-worker-version"] : undefined,
     });
     if (path === "/api/v1/meta")
-      return send(res, 200, { api_version: "1.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies S["Meta"]);
+      return send(res, 200, { api_version: "2.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies S["Meta"]);
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(res, 401, "UNAUTHORIZED", "bad token");
     const engine = this.engine();
     if (path === "/api/v1/claims" && req.method === "POST") {
@@ -109,16 +109,13 @@ export class FakeServer {
         lease_expires_at: new Date(Date.now() + 300_000).toISOString(),
         cancel_requested: engine.cancelRequested || engine.status !== "RUNNING",
       });
-    if (action === "intents") {
-      const intent = engine.recordIntent(attemptId, as<S["Workspace"]>(payload));
-      return intent === "WORKSPACE_ALREADY_SET" ? error(res, 409, intent, "workspace set") : send(res, 200, intent);
-    }
+    if (action === "intents") return send(res, 200, engine.recordIntent(attemptId, as<S["IntentRequest"]>(payload).workspaces));
     if (action === "complete") {
       const ack = engine.complete(attemptId, as<S["Completion"]>(payload));
       return ack === "LEASE_LOST" ? error(res, 409, "LEASE_LOST", "lease lost") : send(res, 200, ack);
     }
     const merge = engine.merge;
-    if (!merge) return error(res, 409, "INVALID_STATE", "no workspace");
+    if (!merge || engine.attempts.get(attemptId)?.kind !== "MERGE") return error(res, 409, "INVALID_STATE", "not a MERGE attempt");
     if (action === "pending-merge") return send(res, 200, await merge.pendingMerge(attemptId, as<S["PendingMerge"]>(payload)));
     if (action === "merged" || action === "adopt") {
       const state = await merge[action](attemptId, as<S["MergeRef"]>(payload));

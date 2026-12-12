@@ -1,1 +1,1 @@
-The run's workspace is already set; do not return `workspace`. To review the code changed so far, compare the base commit `{{base_commit}}` with the integration head `{{integration_head}}`.
+The run's repositories are already set (listed under Inputs); do not return `workspaces`. If the task now needs a repository that is not in the set, that is a change of scope: return `NEEDS_HUMAN` and explain. To review the code changed so far, compare each repository's base commit with its integration head.

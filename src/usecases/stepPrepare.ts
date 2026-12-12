@@ -1,25 +1,30 @@
 // Preparing a STEP attempt (worker.md §Thực thi một step, steps 2-4): the verified workflow files, the input
-// files, the working directory (step worktree, read-only worktree or scratch directory) and prompt.md.
+// files, the working directory and prompt.md. The working directory (MR8) is the worktree of the step's
+// repository for a code-writing step, a folder with one read-only worktree per repository for other steps of a
+// run with workspaces, and an empty directory while the run has none.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isLeaseLost } from "../client/api.ts";
-import type { Claim, ClaimStep } from "../client/decode.ts";
+import type { Claim, ClaimStep, RunWorkspace } from "../client/decode.ts";
 import { AttemptFailure, LeaseLost } from "../domain/failure.ts";
 import { findStage, type WorkflowStage } from "../domain/workflow.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { createAttemptDirs, writeInput, type AttemptDirs } from "../services/inputs.ts";
-import { assemblePrompt, type GitMode } from "../services/prompt/assemble.ts";
+import { assemblePrompt, type GitMode, type PromptWorkspace } from "../services/prompt/assemble.ts";
 import { loadWorkflow, type LoadedWorkflow } from "../services/workflow/cache.ts";
 import type { WorkerContext } from "./context.ts";
 import { isTransient } from "./gitAccess.ts";
-import { prepareCodeWorktree, prepareReadWorktree, stepBranchName, type PreparedWorktree } from "./stepBranch.ts";
+import { prepareReadFolder, type ReadFolder } from "./readFolder.ts";
+import { prepareCodeWorktree, stepBranchName, type PreparedCodeWorktree } from "./stepBranch.ts";
 
 export interface PreparedStep {
   workflow: LoadedWorkflow;
   stage: WorkflowStage;
-  /** The working directory and, for worktrees, the checkout it belongs to. */
   workdir: string;
-  worktree: PreparedWorktree | null;
+  /** Code-writing steps: the worktree of the step's repository, and that repository's run workspace. */
+  code: { worktree: PreparedCodeWorktree; workspace: RunWorkspace } | null;
+  /** Read-only steps of a run with workspaces: the folder of read-only worktrees. */
+  read: ReadFolder | null;
   git: GitMode;
 }
 
@@ -54,22 +59,36 @@ export async function writeInputs(ctx: WorkerContext, claim: Claim, dirs: Attemp
   await writeInput(dirs, "stage.md", workflow.files.get(stage.instruction) ?? "");
 }
 
+/** MR4: the run workspace a code-writing step changes; FAILED/GIT when the claim cannot name one. */
+export function stepWorkspace(claim: Claim, step: ClaimStep): RunWorkspace {
+  const workspaces = claim.run.workspaces;
+  if (workspaces.length === 0)
+    throw new AttemptFailure(
+      "GIT",
+      `step ${step.step_id} writes code, but the run has no workspaces yet; a synthesis must return workspaces before code-writing steps run`,
+    );
+  if (step.repository === null)
+    throw new AttemptFailure(
+      "GIT",
+      `step ${step.step_id} writes code but has no repository: a code-writing step declared in index.yaml runs only in a run with exactly one repository (this run has ${workspaces.length})`,
+    );
+  const workspace = workspaces.find((ws) => ws.repository === step.repository);
+  if (!workspace) throw new AttemptFailure("GIT", `step ${step.step_id} targets repository ${step.repository}, which is not a repository of the run`);
+  return workspace;
+}
+
 export async function prepareWorkdir(
   ctx: WorkerContext,
   claim: Claim,
   step: ClaimStep,
   dirs: AttemptDirs,
-): Promise<Pick<PreparedStep, "workdir" | "worktree" | "git">> {
-  const workspace = claim.run.workspace;
+): Promise<Pick<PreparedStep, "workdir" | "code" | "read" | "git">> {
+  const workspaces = claim.run.workspaces;
   const location = { workspaces: ctx.live().settings.worker.workspaces, reposDir: ctx.paths.repos };
   const retry = { delaysMs: ctx.timings.retryDelaysMs };
   const path = join(ctx.paths.worktrees, claim.attempt_id);
   if (step.writes_code) {
-    if (!workspace)
-      throw new AttemptFailure(
-        "GIT",
-        `step ${step.step_id} writes code, but the run has no workspace yet; a synthesis must return a workspace before code-writing steps run`,
-      );
+    const workspace = stepWorkspace(claim, step);
     if (!step.start_commit) throw new AttemptFailure("HARNESS", `code-writing step ${step.step_id} was claimed without a start_commit`);
     const worktree = await prepareCodeWorktree({
       workspace,
@@ -83,16 +102,33 @@ export async function prepareWorkdir(
     });
     return {
       workdir: worktree.path,
-      worktree,
+      code: { worktree, workspace },
+      read: null,
       git: { mode: "write", stepBranch: stepBranchName(claim.run.run_id, step.step_id), startCommit: step.start_commit, resumedFrom: worktree.resumedFrom },
     };
   }
-  if (workspace) {
-    const worktree = await prepareReadWorktree(workspace, path, location, retry);
-    return { workdir: worktree.path, worktree, git: { mode: "read", integrationHead: workspace.integration_head } };
+  if (workspaces.length > 0) {
+    const read = await prepareReadFolder(workspaces, path, location, retry);
+    return { workdir: read.root, code: null, read, git: { mode: "read" } };
   }
   await mkdir(dirs.work, { recursive: true, mode: 0o700 });
-  return { workdir: dirs.work, worktree: null, git: { mode: "none" } };
+  return { workdir: dirs.work, code: null, read: null, git: { mode: "none" } };
+}
+
+function promptWorkspace(ws: RunWorkspace, folder?: string): PromptWorkspace {
+  return {
+    repository: ws.repository,
+    base_branch: ws.base_branch,
+    base_commit: ws.base_commit,
+    integration_branch: ws.integration_branch,
+    integration_head: ws.integration_head,
+    ...(folder === undefined ? {} : { folder }),
+  };
+}
+
+/** The run's repositories for the prompt; a read-only step also gets each repository's folder. */
+function promptWorkspaces(claim: Claim, prepared: PreparedStep): PromptWorkspace[] {
+  return claim.run.workspaces.map((ws) => promptWorkspace(ws, prepared.read?.entries.find((e) => e.repository === ws.repository)?.path));
 }
 
 /** The workflow text for this step: the declared step's instruction, or the plan node's content. */
@@ -108,7 +144,6 @@ function stepInstruction(step: ClaimStep, workflow: LoadedWorkflow, stage: Workf
 }
 
 export async function writePrompt(ctx: WorkerContext, claim: Claim, step: ClaimStep, dirs: AttemptDirs, prepared: PreparedStep): Promise<void> {
-  const ws = claim.run.workspace;
   const actions = step.actions.map((id) => {
     const content = prepared.workflow.files.get(`actions/${id}.md`);
     if (content === undefined) throw new AttemptFailure("HARNESS", `action ${id} is not in workflow ${claim.run.workflow_slug}/${claim.run.workflow_version}`);
@@ -125,15 +160,8 @@ export async function writePrompt(ctx: WorkerContext, claim: Claim, step: ClaimS
     workdir: prepared.workdir,
     workspaces: ctx.live().settings.worker.workspaces,
     git: prepared.git,
-    workspace: ws
-      ? {
-          repository: ws.repository,
-          base_branch: ws.base_branch,
-          base_commit: ws.base_commit,
-          integration_branch: ws.integration_branch,
-          integration_head: ws.integration_head,
-        }
-      : null,
+    runWorkspaces: promptWorkspaces(claim, prepared),
+    stepWorkspace: prepared.code ? promptWorkspace(prepared.code.workspace) : null,
     replansLeft: claim.limits.replans_left,
     maxPlanSteps: claim.limits.max_plan_steps,
     isLastStage: step.stage_index === step.stage_count - 1,

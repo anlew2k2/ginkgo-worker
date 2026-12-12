@@ -17,6 +17,13 @@ describe("fixture script", () => {
     expect(attemptSeq("# Earlier attempts\n\n- Attempt 1 — FAILED (INVALID_OUTPUT): x\n- Attempt 2 — NEEDS_HUMAN: -\n")).toBe(3);
   });
 
+  it("reads workspaces as a list of repositories", () => {
+    const script = parseFixtureScript(
+      "```ginkgo-fixture\nsteps:\n  intake.synthesis:\n    - workspaces:\n        - {repository: /o/api.git, base_branch: main, integration_branch: f}\n        - {repository: /o/web.git, base_branch: main, integration_branch: f}\n```\n",
+    );
+    expect(entryFor(script, "intake.synthesis", 1)?.workspaces?.map((w) => w.repository)).toEqual(["/o/api.git", "/o/web.git"]);
+  });
+
   it("treats a task without a block as having no script", () => {
     expect(parseFixtureScript("plain task")).toEqual({ steps: {} });
   });

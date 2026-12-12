@@ -5,8 +5,8 @@
 // - before `complete`: clean worktree, head descends from start_commit (RESOLVE: and contains the conflicted head),
 //   heartbeat, then push the step branch with `--force-with-lease` at the value read; a rejection is INVALID_OUTPUT;
 // - NEEDS_HUMAN: the commits made so far are pushed the same way (best effort) so the attempt after the answer
-//   continues from them; uncommitted changes are not kept;
-// - last-stage branch verification compares `ls-remote` with integration_head.
+//   continues from them; uncommitted changes are not kept.
+// Each code-writing step targets one repository of the run (MR4): `workspace` is that repository's entry.
 import type { RunWorkspace } from "../client/decode.ts";
 import { AttemptFailure } from "../domain/failure.ts";
 import { retryTransient, type RetryPolicy } from "../lib/retry.ts";
@@ -45,7 +45,10 @@ export async function prepareCodeWorktree(input: CodeWorktreeInput): Promise<Pre
   const branches = [input.workspace.integration_branch, stepBranch, ...(input.resolveBranch ? [input.resolveBranch] : [])];
   const heads = await fetchOrFail(checkout, branches, input.retry);
   if (!(await commitExists(checkout, input.startCommit))) {
-    throw new AttemptFailure("START_COMMIT_MISSING", `start commit ${input.startCommit} of ${input.stepId} is not reachable from origin`);
+    throw new AttemptFailure(
+      "START_COMMIT_MISSING",
+      `start commit ${input.startCommit} of ${input.stepId} is not reachable from origin of ${input.workspace.repository}`,
+    );
   }
   const kept = heads.get(stepBranch) ?? null;
   const resumedFrom = kept !== null && kept !== input.startCommit && (await isAncestor(checkout, input.startCommit, kept)) ? kept : null;
@@ -57,7 +60,7 @@ export async function prepareReadWorktree(workspace: RunWorkspace, path: string,
   const checkout = (await openCheckout(workspace.repository, location, retry)).path;
   await fetchOrFail(checkout, [workspace.integration_branch], retry);
   if (!(await commitExists(checkout, workspace.integration_head))) {
-    throw new AttemptFailure("GIT", `integration head ${workspace.integration_head} is not reachable from origin`);
+    throw new AttemptFailure("GIT", `integration head ${workspace.integration_head} of ${workspace.repository} is not reachable from origin`);
   }
   await addWorktree(checkout, path, workspace.integration_head, null);
   return { checkout, path };
@@ -115,26 +118,4 @@ export async function preserveCodeStep(input: PreserveCodeInput): Promise<string
   if (expect === head) return head;
   const pushed = await retryTransient(() => pushBranch(input.checkout, head, input.branch, { kind: "lease", expect }), isTransient, input.retry);
   return pushed === "pushed" ? head : null;
-}
-
-export type Delivery = { delivered: true; commit: string } | { delivered: false; explanation: string };
-
-/** G7: the integration branch on origin must be at integration_head. */
-export async function verifyDelivery(workspace: RunWorkspace, location: RepoLocation, retry: RetryPolicy): Promise<Delivery> {
-  const checkout = (await openCheckout(workspace.repository, location, retry)).path;
-  let origin: string | null;
-  try {
-    origin = await retryTransient(() => remoteBranch(checkout, workspace.integration_branch), isTransient, retry);
-  } catch (error) {
-    return {
-      delivered: false,
-      explanation: `Ginkgo could not read the integration branch \`${workspace.integration_branch}\` on origin: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-  if (origin === workspace.integration_head) return { delivered: true, commit: origin };
-  const where = origin === null ? "is missing on origin" : `is at \`${origin}\` on origin`;
-  return {
-    delivered: false,
-    explanation: `Ginkgo could not verify the delivered branch: \`${workspace.integration_branch}\` ${where}, but the run's integration head is \`${workspace.integration_head}\`. Restore the branch (for example push \`${workspace.integration_head}\` to it) or tell Ginkgo how to proceed, then answer this question to verify again.`,
-  };
 }

@@ -10,6 +10,7 @@ import { changedRestartKeys, fingerprint, loadSettings, type Fingerprint, type P
 import { asRecord, asString, errnoCode } from "../lib/decode.ts";
 import { readIfExists, writeAtomic } from "../lib/files.ts";
 import type { Logger } from "../lib/log.ts";
+import { clearCheckoutCache } from "../services/git/checkouts.ts";
 import { removeWorktree, worktreeCheckout } from "../services/git/repo.ts";
 import { listLeases, releaseLease } from "../services/leases.ts";
 import { probeProviders } from "../services/providers/registry.ts";
@@ -121,9 +122,22 @@ export async function startupCleanup(paths: Paths, api: Pick<ServerApi, "complet
   if (removed.length > 0) log.info("startup.retention", { dir: paths.attempts, removed: removed.length });
 }
 
+/** Unregister `path` from its checkout when it is a linked worktree; false when it is not one. */
+async function unregisterWorktree(path: string): Promise<boolean> {
+  const checkout = await worktreeCheckout(path);
+  if (checkout === null) return false;
+  await removeWorktree(checkout, path).catch(() => undefined);
+  return true;
+}
+
+async function childNames(dir: string): Promise<string[]> {
+  return readdir(dir).catch(() => []);
+}
+
 /**
  * Nothing runs yet at startup (the pid file excludes a second worker), so every engine worktree is a leftover of
  * a crashed or interrupted attempt: unregister it from its checkout (freeing its `ginkgo/...` branch), delete it.
+ * A read-only step's folder holds one worktree per repository (MR8); those are unregistered too.
  */
 export async function removeLeftoverWorktrees(dir: string): Promise<number> {
   let names: string[];
@@ -135,8 +149,7 @@ export async function removeLeftoverWorktrees(dir: string): Promise<number> {
   }
   for (const name of names) {
     const path = join(dir, name);
-    const checkout = await worktreeCheckout(path);
-    if (checkout !== null) await removeWorktree(checkout, path).catch(() => undefined);
+    if (!(await unregisterWorktree(path))) for (const child of await childNames(path)) await unregisterWorktree(join(path, child));
     await rm(path, { recursive: true, force: true });
   }
   return names.length;
@@ -162,5 +175,6 @@ export async function reloadLive(current: LiveConfig, deps: StartupDeps): Promis
   const changed = changedRestartKeys(fingerprint(current.settings), fingerprint(next));
   if (changed.length > 0) throw new StartupError(`these keys need a restart: ${changed.join(", ")}`);
   const providers = await usableProviders(next, deps);
+  if (JSON.stringify(next.worker.workspaces) !== JSON.stringify(current.settings.worker.workspaces)) clearCheckoutCache();
   return { settings: next, providers };
 }

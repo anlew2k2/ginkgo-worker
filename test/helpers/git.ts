@@ -25,6 +25,8 @@ export async function createOrigin(): Promise<GitFixture> {
   sh(root, ["clone", "--quiet", origin, seed]);
   await writeFile(join(seed, "README.md"), "# app\n");
   await writeFile(join(seed, "shared.txt"), "line 1\nline 2\nline 3\n");
+  // Unique per fixture, so two origins created in the same second never share their initial commit.
+  await writeFile(join(seed, ".origin-id"), `${root}\n`);
   sh(seed, ["add", "-A"]);
   sh(seed, ["commit", "--quiet", "-m", "initial"]);
   sh(seed, ["push", "--quiet", "origin", "HEAD:main"]);

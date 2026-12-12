@@ -1,8 +1,8 @@
 // One STEP attempt (worker.md §Thực thi một step): prepare inputs, working directory and prompt; run the agent;
-// validate result.md and the plan graph; do the Git part (step branch push, integration branch creation,
-// last-stage branch verification); return the structured result for `complete`.
+// validate result.md and the plan graph; do the Git part (step branch push, integration branch creation in every
+// repository, last-stage branch verification per repository); return the structured result for `complete`.
 import { rm } from "node:fs/promises";
-import type { Claim, ClaimStep, Node, RunWorkspace, Usage } from "../client/decode.ts";
+import type { Claim, ClaimStep, Node, Usage } from "../client/decode.ts";
 import { decide, type Decided } from "../domain/decide.ts";
 import { AttemptFailure } from "../domain/failure.ts";
 import { InvalidResult, parseResultMarkdown, type ParsedResult } from "../domain/result.ts";
@@ -13,10 +13,12 @@ import { removeWorktree } from "../services/git/repo.ts";
 import { attemptDirs, type AttemptDirs } from "../services/inputs.ts";
 import type { AttemptHandle, JobResult } from "./attempt.ts";
 import type { WorkerContext } from "./context.ts";
-import { createIntegrationBranch } from "./integrationBranch.ts";
-import { runProviders } from "./providerRun.ts";
+import { verifyDeliveries } from "./delivery.ts";
+import { createIntegrationBranches } from "./integrationBranch.ts";
+import { runProviders, type WorktreeReset } from "./providerRun.ts";
 import { loadStepWorkflow, prepareWorkdir, writeInputs, writePrompt, type PreparedStep } from "./stepPrepare.ts";
-import { finishCodeStep, preserveCodeStep, stepBranchName, verifyDelivery } from "./stepBranch.ts";
+import { removeReadFolder } from "./readFolder.ts";
+import { finishCodeStep, preserveCodeStep, stepBranchName } from "./stepBranch.ts";
 
 const DEPS_PREFIX = "deps/";
 
@@ -30,12 +32,11 @@ function existingLocalIds(claim: Claim, step: ClaimStep): string[] {
 function decideResult(parsed: ParsedResult, claim: Claim, step: ClaimStep, prepared: PreparedStep): Decided {
   const stage: WorkflowStage = prepared.stage;
   const synthesis = stage.steps.find((s) => s.type === "synthesis")?.id ?? "synthesis";
-  const ws = claim.run.workspace;
   try {
     return decide(parsed.decision, {
       type: step.type,
       replansLeft: claim.limits.replans_left,
-      runWorkspace: ws ? { repository: ws.repository, base_branch: ws.base_branch, integration_branch: ws.integration_branch } : null,
+      runWorkspaces: claim.run.workspaces,
       graph: {
         declared: stage.steps.map((s) => s.id),
         synthesisId: synthesis,
@@ -72,12 +73,20 @@ export async function readResult(dirs: Pick<AttemptDirs, "result">): Promise<Par
 
 function toNodes(decided: Decided): Node[] | undefined {
   if (decided.outcome !== "DONE" || !decided.nodes) return undefined;
-  return decided.nodes.map((n) => ({ id: n.id, content: n.content, depends_on: n.depends_on, writes_code: n.writes_code, actions: n.actions }));
+  return decided.nodes.map((n) => ({
+    id: n.id,
+    content: n.content,
+    depends_on: n.depends_on,
+    writes_code: n.writes_code,
+    ...(n.repository === undefined ? {} : { repository: n.repository }),
+    actions: n.actions,
+  }));
 }
 
-function needsDelivery(step: ClaimStep, decided: Decided, ws: RunWorkspace | null): ws is RunWorkspace {
+/** G7, MR7: the synthesis closing the last stage verifies the branches (only repositories that changed). */
+function closesLastStage(step: ClaimStep, decided: Decided): boolean {
   const closesStage = decided.outcome === "NO_OP" || (decided.outcome === "DONE" && decided.stage_result !== undefined);
-  return step.type === "synthesis" && closesStage && step.stage_index === step.stage_count - 1 && ws !== null && ws.integration_head !== ws.base_commit;
+  return step.type === "synthesis" && closesStage && step.stage_index === step.stage_count - 1;
 }
 
 /** Keeping NEEDS_HUMAN work is best effort: a Git failure must not lose the question; a lost lease still stops. */
@@ -111,10 +120,10 @@ async function finalize(
   const nodes = toNodes(decided);
   if (nodes) result.nodes = nodes;
   if (decided.outcome === "DONE" && decided.stage_result) result.stage_result = decided.stage_result;
-  if (step.writes_code && prepared.worktree && step.start_commit) {
+  if (step.writes_code && prepared.code && step.start_commit) {
     const code = {
-      checkout: prepared.worktree.checkout,
-      worktree: prepared.worktree.path,
+      checkout: prepared.code.worktree.checkout,
+      worktree: prepared.code.worktree.path,
       branch: stepBranchName(claim.run.run_id, step.step_id),
       startCommit: step.start_commit,
       heartbeat: () => handle.heartbeatNow(),
@@ -130,34 +139,41 @@ async function finalize(
       await keepWork(ctx, claim.attempt_id, () => preserveCodeStep(code));
     }
   }
-  if (step.type === "synthesis" && decided.outcome === "DONE" && decided.workspace) {
-    result.workspace = await createIntegrationBranch({
+  if (step.type === "synthesis" && decided.outcome === "DONE" && decided.workspaces) {
+    result.workspaces = await createIntegrationBranches({
       attemptId: claim.attempt_id,
       stepId: step.step_id,
-      request: decided.workspace,
+      requests: decided.workspaces,
       intent: claim.run.intent,
       server: ctx.api,
       location,
       retry,
     });
   }
-  const ws = claim.run.workspace;
-  if (needsDelivery(step, decided, ws)) {
-    const delivery = await verifyDelivery(ws, location, retry);
-    if (delivery.delivered) {
-      result.git = { ...result.git, branch_delivered: { repository: ws.repository, branch: ws.integration_branch, commit: delivery.commit } };
-    } else {
-      return { outcome: "NEEDS_HUMAN", result_md: `${delivery.explanation}\n\n---\n\n${parsed.markdown}`, usage };
-    }
+  if (closesLastStage(step, decided)) {
+    const delivery = await verifyDeliveries(claim.run.workspaces, location, retry);
+    if (!delivery.delivered) return { outcome: "NEEDS_HUMAN", result_md: `${delivery.explanation}\n\n---\n\n${parsed.markdown}`, usage };
+    // No repository changed: no `git.branches_delivered` at all (the contract has `minItems: 1`).
+    if (delivery.branches.length > 0) result.git = { ...result.git, branches_delivered: delivery.branches };
   }
   return result;
 }
 
-/** Where a fallback provider starts: the step branch at start_commit (or the kept work), or the detached integration head. */
-function resetTarget(prepared: PreparedStep): { commit: string; branch: string | null } | null {
-  if (prepared.git.mode === "write") return { commit: prepared.git.resumedFrom ?? prepared.git.startCommit, branch: prepared.git.stepBranch };
-  if (prepared.git.mode === "read") return { commit: prepared.git.integrationHead, branch: null };
-  return null;
+/** Where a fallback provider starts: the step branch at start_commit (or the kept work), or each detached integration head. */
+function resetTargets(prepared: PreparedStep): WorktreeReset[] {
+  if (prepared.git.mode === "write" && prepared.code)
+    return [{ path: prepared.code.worktree.path, commit: prepared.git.resumedFrom ?? prepared.git.startCommit, branch: prepared.git.stepBranch }];
+  return (prepared.read?.entries ?? []).map((entry) => ({ path: entry.path, commit: entry.integrationHead, branch: null }));
+}
+
+/** Remove the attempt's worktrees; a failure is logged, never thrown over the attempt's own outcome. */
+async function removeWorktrees(ctx: WorkerContext, attemptId: string, prepared: PreparedStep): Promise<void> {
+  const remove = prepared.code
+    ? removeWorktree(prepared.code.worktree.checkout, prepared.code.worktree.path)
+    : prepared.read
+      ? removeReadFolder(prepared.read)
+      : Promise.resolve();
+  await remove.catch((error: unknown) => ctx.log.warn("worktree.remove_failed", { attempt_id: attemptId, error }));
 }
 
 export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: AttemptHandle): Promise<JobResult> {
@@ -195,15 +211,12 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       resultPath: dirs.result,
       deadline,
       signal: handle.signal,
-      resetTo: resetTarget(prepared),
+      resets: resetTargets(prepared),
     });
     const parsed = await readResult(dirs);
     return await finalize(ctx, claim, step, prepared, parsed, run.usage, handle);
   } finally {
-    if (prepared.worktree)
-      await removeWorktree(prepared.worktree.checkout, prepared.worktree.path).catch((error: unknown) =>
-        ctx.log.warn("worktree.remove_failed", { attempt_id: claim.attempt_id, error }),
-      );
+    await removeWorktrees(ctx, claim.attempt_id, prepared);
     // Scratch holds build output and tool caches an agent redirected there (it can reach gigabytes); nothing reads it later.
     await rm(dirs.scratch, { recursive: true, force: true }).catch((error: unknown) =>
       ctx.log.warn("scratch.remove_failed", { attempt_id: claim.attempt_id, error }),

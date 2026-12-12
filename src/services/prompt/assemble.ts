@@ -33,6 +33,7 @@ export const KNOWN_PLACEHOLDERS = [
   "resolve_branch",
   "resolve_head",
   "git_rules",
+  "workspace_list",
   "workspace_line",
   "workspace_rule",
   "delivery_rule",
@@ -54,7 +55,7 @@ export function fill(template: string, values: Partial<Record<Placeholder, strin
 
 export type GitMode =
   | { mode: "write"; stepBranch: string; startCommit: string; /** Head of the work an earlier attempt kept, if resumed. */ resumedFrom: string | null }
-  | { mode: "read"; integrationHead: string }
+  | { mode: "read" }
   | { mode: "none" };
 
 export interface PromptWorkspace {
@@ -63,6 +64,8 @@ export interface PromptWorkspace {
   base_commit: string;
   integration_branch: string;
   integration_head: string;
+  /** Read-only steps: the repository's worktree inside the working directory (MR8). */
+  folder?: string;
 }
 
 export interface PromptContext {
@@ -74,9 +77,13 @@ export interface PromptContext {
   inputsDir: string;
   scratchDir: string;
   workdir: string;
+  /** The configured parent workspaces (`worker.workspaces`). */
   workspaces: readonly string[];
   git: GitMode;
-  workspace: PromptWorkspace | null;
+  /** The run's repositories in `workspaces` order; empty while the run has none (MR1). */
+  runWorkspaces: readonly PromptWorkspace[];
+  /** The repository a code-writing or RESOLVE step changes (MR4); null for other steps. */
+  stepWorkspace: PromptWorkspace | null;
   replansLeft: number;
   maxPlanSteps: number;
   isLastStage: boolean;
@@ -90,8 +97,18 @@ async function readTemplate(dir: string, name: string): Promise<string> {
   return (await readFile(join(dir, name), "utf8")).trimEnd();
 }
 
+/** One Markdown line per repository of the run: base, integration branch and head, and the read-only folder. */
+export function workspaceList(workspaces: readonly PromptWorkspace[]): string {
+  return workspaces
+    .map((ws) => {
+      const folder = ws.folder === undefined ? "" : `; read-only worktree at \`${ws.folder}\``;
+      return `- \`${ws.repository}\`: base branch \`${ws.base_branch}\` at \`${ws.base_commit}\`, integration branch \`${ws.integration_branch}\` at integration head \`${ws.integration_head}\`${folder}`;
+    })
+    .join("\n");
+}
+
 function baseValues(ctx: PromptContext): Partial<Record<Placeholder, string>> {
-  const ws = ctx.workspace;
+  const ws = ctx.stepWorkspace;
   const values: Partial<Record<Placeholder, string>> = {
     step_id: ctx.stepId,
     stage_id: ctx.stageId,
@@ -105,6 +122,7 @@ function baseValues(ctx: PromptContext): Partial<Record<Placeholder, string>> {
     replans_left: String(ctx.replansLeft),
     max_plan_steps: String(ctx.maxPlanSteps),
   };
+  if (ctx.runWorkspaces.length > 0) values.workspace_list = workspaceList(ctx.runWorkspaces);
   if (ws)
     Object.assign(values, {
       repository: ws.repository,
@@ -129,9 +147,10 @@ export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_D
   if (ctx.git.mode === "write" && ctx.git.resumedFrom !== null)
     values.resume_note = ` ${await fragment(dir, "git/resumed.md", { ...values, resume_head: ctx.git.resumedFrom })}`;
   values.git_rules = await fragment(dir, `git/${ctx.git.mode}.md`, values);
-  values.workspace_line = await fragment(dir, ctx.workspace ? "workspace/present.md" : "workspace/absent.md", values);
+  const hasWorkspaces = ctx.runWorkspaces.length > 0;
+  values.workspace_line = await fragment(dir, hasWorkspaces ? "workspace/present.md" : "workspace/absent.md", values);
   if (ctx.stepType === "synthesis") {
-    values.workspace_rule = await fragment(dir, ctx.workspace ? "synthesis/workspace-set.md" : "synthesis/workspace-open.md", values);
+    values.workspace_rule = await fragment(dir, hasWorkspaces ? "synthesis/workspace-set.md" : "synthesis/workspace-open.md", values);
     values.delivery_rule = await fragment(dir, ctx.isLastStage ? "synthesis/last-stage.md" : "synthesis/not-last-stage.md", values);
   }
   const parts: string[] = [];

@@ -31,7 +31,7 @@ worker:
 1. `POST /claims` returns a step (or a MERGE job) with a 5-minute lease, renewed by a heartbeat every 60 s.
 2. The workflow version is downloaded from the published workflows site, checked against the run's hash and cached.
 3. Inputs are written to `data/attempts/<attempt>/inputs/`, the prompt to `prompt.md` (locked parts from `prompts/`, the step instruction, numbered actions).
-4. The agent runs in a worktree (`ginkgo/<run>/<step>` for code-writing steps), writes `result.md` and ends it with a JSON decision block.
-5. The worker validates the decision and the plan graph, pushes the step branch or creates the integration branch, and sends one `complete`.
+4. The agent runs in its working directory, writes `result.md` and ends it with a JSON decision block. A run can span several repositories (API 2.0): a code-writing step works in a worktree of its one repository on `ginkgo/<run>/<step>`; other steps get a folder with one read-only worktree per repository of the run.
+5. The worker validates the decision and the plan graph, pushes the step branch or creates the integration branch in every repository of the run, verifies each delivered branch at the end, and sends one `complete`.
 
 See `AGENTS.md` for development commands and layout.

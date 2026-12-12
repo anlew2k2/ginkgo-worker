@@ -10,11 +10,30 @@ describe("parseResultMarkdown", () => {
     expect(parsed.decision).toEqual({ outcome: "DONE", nodes: [{ id: "api", content: "Build it", depends_on: ["plan"], writes_code: true, actions: [] }] });
   });
 
-  it("accepts trailing whitespace after the block and a workspace without base_commit", () => {
+  it("accepts trailing whitespace after the block and workspaces without base_commit", () => {
     const parsed = parseResultMarkdown(
-      block('{"outcome":"DONE","stage_result":"PASS","workspace":{"repository":"/tmp/o.git","base_branch":"main","integration_branch":"feature/x"}}') + "\n\n",
+      block('{"outcome":"DONE","stage_result":"PASS","workspaces":[{"repository":"/tmp/o.git","base_branch":"main","integration_branch":"feature/x"}]}') +
+        "\n\n",
     );
-    expect(parsed.decision.workspace).toEqual({ repository: "/tmp/o.git", base_branch: "main", integration_branch: "feature/x" });
+    expect(parsed.decision.workspaces).toEqual([{ repository: "/tmp/o.git", base_branch: "main", integration_branch: "feature/x" }]);
+  });
+
+  it("decodes several repositories in order and a node's repository (MR2, MR4)", () => {
+    const parsed = parseResultMarkdown(
+      block(
+        JSON.stringify({
+          outcome: "DONE",
+          nodes: [{ id: "web", content: "x", writes_code: true, repository: "git@h:acme/web.git" }],
+          workspaces: [
+            { repository: "git@h:acme/api.git", base_branch: "main", integration_branch: "feature/x", base_commit: "a".repeat(40) },
+            { repository: "git@h:acme/web.git", base_branch: "develop", integration_branch: "feature/x" },
+          ],
+        }),
+      ),
+    );
+    expect(parsed.decision.workspaces?.map((w) => w.repository)).toEqual(["git@h:acme/api.git", "git@h:acme/web.git"]);
+    expect(parsed.decision.workspaces?.[0]?.base_commit).toBe("a".repeat(40));
+    expect(parsed.decision.nodes?.[0]).toEqual({ id: "web", content: "x", depends_on: [], writes_code: true, repository: "git@h:acme/web.git", actions: [] });
   });
 
   it("keeps earlier ```json evidence blocks in the Markdown and decodes only the last block", () => {
@@ -35,9 +54,27 @@ describe("parseResultMarkdown", () => {
     ["empty content", block('{"outcome":"DONE","nodes":[{"id":"a","content":""}]}'), "result.nodes[0].content"],
     [
       "bad base commit",
-      block('{"outcome":"DONE","workspace":{"repository":"r","base_branch":"m","integration_branch":"f","base_commit":"abc"}}'),
-      "workspace.base_commit",
+      block('{"outcome":"DONE","workspaces":[{"repository":"r","base_branch":"m","integration_branch":"f","base_commit":"abc"}]}'),
+      "workspaces[0].base_commit",
     ],
+    ["the 1.0 `workspace` key", block('{"outcome":"DONE","workspace":{"repository":"r","base_branch":"m","integration_branch":"f"}}'), "return `workspaces`"],
+    ["an empty workspaces list", block('{"outcome":"DONE","workspaces":[]}'), "1 to 20 repositories"],
+    [
+      "more than 20 repositories",
+      block(
+        JSON.stringify({
+          outcome: "DONE",
+          workspaces: Array.from({ length: 21 }, (_, i) => ({ repository: `r${i}`, base_branch: "m", integration_branch: "f" })),
+        }),
+      ),
+      "1 to 20 repositories",
+    ],
+    [
+      "an unknown workspace key",
+      block('{"outcome":"DONE","workspaces":[{"repository":"r","base_branch":"m","integration_branch":"f","x":1}]}'),
+      "workspaces[0].x",
+    ],
+    ["an empty node repository", block('{"outcome":"DONE","nodes":[{"id":"a","content":"x","writes_code":true,"repository":""}]}'), "nodes[0].repository"],
   ])("rejects %s", (_name, text, message) => {
     expect(() => parseResultMarkdown(text)).toThrow(InvalidResult);
     expect(() => parseResultMarkdown(text)).toThrow(message);
