@@ -25,6 +25,9 @@ Record every outward action (push, pull request, message, publish, deploy, ticke
 
 - right before acting: `<UTC time> | deliver.synthesis | <action> | <target> | start`
 - right after: `<UTC time> | deliver.synthesis | <action> | <target> | done | <short result or link>`, or `failed | <short reason>` instead of `done`.
+- to correct a wrong entry: `<UTC time> | deliver.synthesis | <action> | <target> | correction | <what was wrong>`.
+
+`actions.log` is append-only: never edit or delete a line; correct a wrong entry only by appending a `correction` line. Decide between `done` and `failed` from the command's exit code captured explicitly (for example `cmd; echo "exit=$?"`), not from shell-specific variables such as `PIPESTATUS`, so a success is never recorded as a failure; report exit codes in `result.md` the same way.
 
 Before any outward action, read `actions.log` and never repeat an action already recorded as `done`. When an action has a `start` line without a matching `done` or `failed`, check the target's real state (for example whether the branch, pull request or message exists) before you retry, and record what you found. List the outward actions you took in `result.md`.
 

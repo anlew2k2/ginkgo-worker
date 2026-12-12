@@ -103,6 +103,9 @@ describe("prompt assembly", () => {
     expect(text).toContain("`<UTC time> | implement.api | <action> | <target> | done | <short result or link>`");
     expect(text).toContain("never repeat an action already recorded as `done`");
     expect(text).toContain("check the target's real state");
+    expect(text).toContain("`actions.log` is append-only: never edit or delete a line");
+    expect(text).toContain("`<UTC time> | implement.api | <action> | <target> | correction | <what was wrong>`");
+    expect(text).toContain('captured explicitly (for example `cmd; echo "exit=$?"`), not from shell-specific variables such as `PIPESTATUS`');
   });
 
   it("passes outputs as files with checksums, and says FAILED is final (NG11, NG14)", async () => {
