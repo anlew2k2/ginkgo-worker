@@ -2,14 +2,13 @@
 // catalogue and the content hash. The worker does not re-check the workflow rules (ginkgo-workflows CI does);
 // it decodes only what it needs and checks the hash against the claim.
 import { createHash } from "node:crypto";
-import { asArray, asBool, asOneOf, asRecord, asString, DecodeError } from "../lib/decode.ts";
+import { asArray, asOneOf, asRecord, asString, DecodeError } from "../lib/decode.ts";
 
 export interface WorkflowStep {
   id: string;
   type: "plan" | "task" | "synthesis";
   instruction: string;
   depends_on: string[];
-  writes_code: boolean;
   actions: string[];
 }
 
@@ -60,7 +59,6 @@ export function decodeWorkflowIndex(value: unknown): WorkflowIndex {
             type: asOneOf(step.type, `${tp}.type`, ["plan", "task", "synthesis"] as const),
             instruction: relPath(step.instruction, `${tp}.instruction`),
             depends_on: ids(step.depends_on, `${tp}.depends_on`),
-            writes_code: step.writes_code === undefined ? false : asBool(step.writes_code, `${tp}.writes_code`),
             actions: ids(step.actions, `${tp}.actions`),
           };
         }),

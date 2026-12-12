@@ -1,5 +1,6 @@
 // Enforce the layering of src/: each layer imports only the layers listed for it, and src never imports test/.
-// Relative imports are resolved to their top-level folder under src/.
+// Relative imports are resolved to their top-level folder under src/, except that the ginkgo-server client
+// (src/services/ginkgo-client/) is a layer of its own: it sits under services but imports only domain and lib.
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,10 +12,10 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   lib: [],
   domain: ["lib"],
   config: ["domain", "lib"],
-  client: ["domain", "lib"],
-  services: ["client", "config", "domain", "lib"],
-  usecases: ["services", "client", "config", "domain", "lib"],
-  cli: ["usecases", "services", "client", "config", "domain", "lib"],
+  "ginkgo-client": ["domain", "lib"],
+  services: ["ginkgo-client", "config", "domain", "lib"],
+  usecases: ["services", "ginkgo-client", "config", "domain", "lib"],
+  cli: ["usecases", "services", "ginkgo-client", "config", "domain", "lib"],
 };
 
 async function files(dir: string): Promise<string[]> {
@@ -32,7 +33,9 @@ const IMPORT = /(?:^|\n)\s*(?:import|export)\s[^;]*?from\s+["']([^"']+)["']|impo
 function layerOf(path: string): string | null {
   const rel = relative(SRC, path);
   if (rel.startsWith("..")) return null;
-  return rel.split(sep)[0] ?? null;
+  const [top, sub] = rel.split(sep);
+  if (top === "services" && sub === "ginkgo-client") return "ginkgo-client";
+  return top ?? null;
 }
 
 const problems: string[] = [];

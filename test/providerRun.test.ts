@@ -1,10 +1,10 @@
-// Provider fallback (K17) and the step timeout (O5) through the real supervisor.
+// Provider fallback (K17), release when no provider can run (NG4) and the step timeout (O5) through the real supervisor.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolvePaths } from "../src/config/paths.ts";
-import { AttemptFailure } from "../src/domain/failure.ts";
+import { AttemptFailure, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
 import type { Capture } from "../src/services/supervisor/supervisor.ts";
 import type { ProviderAdapter } from "../src/services/providers/types.ts";
@@ -17,7 +17,7 @@ beforeEach(async () => {
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
-function shellAdapter(name: string, script: string): ProviderAdapter {
+function shellAdapter(name: string, script: string, unavailableExit = 69): ProviderAdapter {
   return {
     name,
     probe: async () => "1.0.0",
@@ -30,7 +30,7 @@ function shellAdapter(name: string, script: string): ProviderAdapter {
     parse: (c: Capture) =>
       c.exitCode === 0
         ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 } }
-        : { kind: "error", detail: `exit ${String(c.exitCode)}`, usage: null },
+        : { kind: c.exitCode === unavailableExit ? "unavailable" : "error", detail: `exit ${String(c.exitCode)}`, usage: null },
   };
 }
 
@@ -46,7 +46,6 @@ function run(providers: ProviderAdapter[], deadlineMs = 10_000, signal = new Abo
     resultPath: join(dir, "result.md"),
     deadline: Date.now() + deadlineMs,
     signal,
-    resets: [],
   });
 }
 
@@ -67,6 +66,21 @@ describe("provider run", () => {
     expect(error).toBeInstanceOf(AttemptFailure);
     expect(error instanceof AttemptFailure && error.failureCause).toBe("PROVIDER");
     expect(String(error)).toContain("claude: exit 2");
+  });
+
+  it("releases the run when no provider can run, but fails PROVIDER once one of them ran", async () => {
+    const none = await run([shellAdapter("claude", "exit 69"), shellAdapter("codex", "exit 69")]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(none).toBeInstanceOf(ReleaseRequired);
+    expect(none instanceof ReleaseRequired && none.reason).toContain("no configured provider can run on this worker: claude (unavailable): exit 69");
+    const some = await run([shellAdapter("claude", "exit 69"), shellAdapter("codex", "exit 3")]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(some instanceof AttemptFailure && some.failureCause).toBe("PROVIDER");
+    await expect(run([])).rejects.toBeInstanceOf(ReleaseRequired);
   });
 
   it("fails TIMEOUT when the step timeout elapses, without trying another provider", async () => {

@@ -31,16 +31,8 @@ describe("provider adapters", () => {
     expect(spec.args.slice(0, 2)).toEqual(["-p", "Read and follow the Ginkgo instructions in /a/prompt.md. Write result.md exactly as they require."]);
     expect(spec.args).toEqual(expect.arrayContaining(["--output-format", "json", "--add-dir", "/a", "/ws"]));
     expect(spec.cwd).toBe("/w");
-    expect(spec.env).toEqual({
-      PATH: "/bin",
-      HOME: "/h",
-      TMPDIR: "/a/scratch",
-      GIT_CONFIG_COUNT: "2",
-      GIT_CONFIG_KEY_0: "remote.origin.pushurl",
-      GIT_CONFIG_VALUE_0: "ginkgo-agents-must-not-push://disabled",
-      GIT_CONFIG_KEY_1: "push.default",
-      GIT_CONFIG_VALUE_1: "nothing",
-    });
+    // No push guard any more (NG2): the agent uses Git as the workflow and task instruct.
+    expect(spec.env).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/a/scratch" });
     const envelope = JSON.stringify({
       is_error: false,
       usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 },
@@ -50,7 +42,7 @@ describe("provider adapters", () => {
       kind: "ok",
       usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 },
     });
-    expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 401" }) }))).toMatchObject({ kind: "error" });
+    expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 500 overloaded" }) }))).toMatchObject({ kind: "error" });
     expect(claude.parse(capture({ exitCode: 1, stderr: "boom" }))).toMatchObject({ kind: "error", detail: expect.stringContaining("exited with 1") });
   });
 
@@ -69,6 +61,23 @@ describe("provider adapters", () => {
       kind: "error",
       detail: expect.stringContaining("rate limit"),
     });
+  });
+
+  it("classifies a missing CLI, a missing login and an exhausted quota as unavailable (NG4)", () => {
+    const claude = createClaudeAdapter(env);
+    expect(claude.parse(capture({ exitCode: null, spawnError: "spawn claude ENOENT" }))).toMatchObject({ kind: "unavailable" });
+    expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "Invalid API key · Please run /login" }) }))).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(
+      claude.parse(capture({ exitCode: 1, stdout: JSON.stringify({ is_error: true, result: "Claude AI usage limit reached|1760000000" }) })),
+    ).toMatchObject({
+      kind: "unavailable",
+    });
+    const codex = createCodexAdapter(env);
+    const quota = JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Upgrade or try again later." } });
+    expect(codex.parse(capture({ stdout: quota }))).toMatchObject({ kind: "unavailable" });
+    expect(createAntigravityAdapter(env).parse(capture({ exitCode: 1, stderr: "Error: not logged in" }))).toMatchObject({ kind: "unavailable" });
   });
 
   it("cursor and antigravity classify envelopes", () => {

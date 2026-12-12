@@ -77,7 +77,7 @@ describe("apply", () => {
       expect(out.at(-1)).toContain("refused: server.url");
       expect(await worker.hups()).toBe("");
 
-      await writeSettings(home, { url: "http://localhost:2", token: "gk_w_token-1", providers: ["fixture"], concurrencies: 3 });
+      await writeSettings(home, { url: "http://localhost:2", token: "gk_w_token-1", providers: ["fixture"], mode: "personal" });
       expect(await applyCommand(env())).toBe(0);
       await sleep(200);
       expect(await worker.hups()).toBe("hup\n");
@@ -101,14 +101,23 @@ describe("SIGHUP reload in a running worker", () => {
         env({
           log: createLogger("info", (line) => lines.push(line)),
           signals,
-          timings: { heartbeatMs: 100, leaseMs: 1_000, idleBackoffMs: [20], retryDelaysMs: [], stopGraceMs: 100, captureBytes: 1024 },
+          timings: {
+            heartbeatMs: 100,
+            leaseMs: 1_000,
+            idleBackoffMs: [20],
+            releaseRecheckMs: [20],
+            retentionEveryMs: 3_600_000,
+            retryDelaysMs: [],
+            stopGraceMs: 100,
+            captureBytes: 1024,
+          },
         }),
       );
       while (!lines.some((l) => l.includes("worker.started"))) await sleep(20);
-      await writeSettings(home, { url: server.url, token: "gk_w_token-1", providers: ["fixture"], concurrencies: 5, mode: "personal" });
+      await writeSettings(home, { url: server.url, token: "gk_w_token-1", providers: ["fixture"], mode: "personal" });
       signals.emit("SIGHUP");
       while (!lines.some((l) => l.includes("settings.reloaded"))) await sleep(20);
-      expect(lines.find((l) => l.includes("settings.reloaded"))).toContain('"concurrencies":5');
+      expect(lines.find((l) => l.includes("settings.reloaded"))).toContain('"mode":"personal"');
       await writeSettings(home, { url: "http://localhost:9", token: "gk_w_token-1", providers: ["fixture"] });
       signals.emit("SIGHUP");
       while (!lines.some((l) => l.includes("settings.reload_refused"))) await sleep(20);

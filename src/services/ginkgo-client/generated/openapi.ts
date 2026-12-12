@@ -197,10 +197,34 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** result.md of the last closed synthesis, and the branches delivered by the last stage (one per changed repository). */
+        /** result.md of the last closed synthesis, or the BLOCKED report of a run that failed with STEP_BLOCKED. */
         get: operations["getRunResult"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Return a non-terminal run to the worker pool, typically when the worker holding it is gone (NG4). A running
+         *     attempt becomes CANCELLED and is not counted (that worker's next heartbeat or complete answers 409 LEASE_LOST);
+         *     its step goes back to READY; the run has no worker; the server records RUN_RELEASED. A run that no worker holds
+         *     and that runs nothing is returned unchanged. A finished run returns 409 INVALID_STATE. The body is optional.
+         */
+        post: operations["releaseRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -235,11 +259,34 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Claim one unit of work (O2, O8). Order: task priority (high > medium > low), earlier run start,
-         *     stage order, step order. A run's MERGE work precedes its steps. Filters by `mode` (I3) and skips runs
-         *     that excluded this worker (X3). 204 when nothing is claimable.
+         * Claim one step (O2, O8). 204 when the worker already runs two attempts (NG8) or nothing is claimable. Otherwise,
+         *     first a run this worker holds, else a RUNNING run that no worker holds (filtered by `mode`, I3), which this
+         *     worker then holds; in both cases by task priority (high > medium > low), then earlier run start. Never a step
+         *     of a run that already has a RUNNING attempt (NG3); within a run, the lowest stage, then the lowest ordinal.
+         *     The claim sets the hold to now + 1 hour (NG9).
          */
         post: operations["claimWork"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/run-statuses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Status of runs whose folders the worker keeps, so it can delete the folders of finished runs (NG10). Only runs
+         *     in which this worker has at least one attempt are returned, ordered by run id; other ids (unknown, or never
+         *     worked on by this worker) are omitted. Duplicate ids count once.
+         */
+        post: operations["getRunStatuses"];
         delete?: never;
         options?: never;
         head?: never;
@@ -284,8 +331,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Extend the lease to now + 5 minutes. `cancel_requested` is true when the run is CANCELLING or already
-         *     finished (another step exhausted its attempts, O5). 409 LEASE_LOST when the lease is gone (W8).
+         * Extend the lease to now + 5 minutes and the worker's hold on the run to now + 1 hour (NG9). `cancel_requested` is true when the run is CANCELLING or already
+         *     finished (O5). 409 LEASE_LOST when the lease is gone (W8), including an attempt a user release cancelled (NG4).
          */
         post: operations["heartbeat"];
         delete?: never;
@@ -294,7 +341,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/attempts/{attempt_id}/intents": {
+    "/attempts/{attempt_id}/release": {
         parameters: {
             query?: never;
             header: {
@@ -308,118 +355,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record the intent to create the integration branch in every repository of the set before pushing any of them
-         *     (G1, MR3). The body is the whole set with resolved base commits. STEP attempts of a synthesis only, while the
-         *     run has no workspaces. A later intent from any synthesis of the run replaces the earlier one (last one wins);
-         *     repeating the same intent from the same step is idempotent. 400 INVALID_REQUEST when a repository appears twice,
-         *     the entries name different integration branches, or the integration branch is under `ginkgo/`. A run that
-         *     already has workspaces returns 409 WORKSPACE_ALREADY_SET.
+         * Give the run back to the pool because this worker cannot do the work (no usable provider, a missing tool or
+         *     permission it cannot fix; NG4). The attempt becomes CANCELLED and is not counted (the next attempt of the step
+         *     sees the reason in attempts.md), its step goes back to READY,
+         *     the run has no worker any more, and the server records RUN_RELEASED with the reason. Checks follow `complete`:
+         *     a closed attempt with the same body replays the stored response, another body returns 409 ATTEMPT_CLOSED; a lost
+         *     lease returns 409 LEASE_LOST. In a CANCELLING run the step becomes CANCELLED instead (protocol.md §7).
          */
-        post: operations["recordIntent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/attempts/{attempt_id}/pending-merge": {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * MERGE attempts only (G3, MR5). The server takes the repository from the step. Compare-and-set: requires that
-         *     repository's `integration_head == base`, else 409 INTEGRATION_HEAD_MISMATCH. Stores that repository's
-         *     `pending_merge`. The step must have `merge_state: PENDING`.
-         */
-        post: operations["recordPendingMerge"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/attempts/{attempt_id}/merged": {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * MERGE attempts only (G3, MR5). Requires `pending_merge == {step_id, head}` in the step's repository, else 409
-         *     INTEGRATION_HEAD_MISMATCH. Sets that repository's `integration_head = head`, clears its `pending_merge`, marks
-         *     the step MERGED and recomputes readiness. Repeating the call after success is idempotent.
-         */
-        post: operations["recordMerged"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/attempts/{attempt_id}/adopt": {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * MERGE attempts only (G3, MR5). The worker found the integration branch of the step's repository on origin
-         *     already holding a merge of `step_id` at `head` (origin equals that repository's `pending_merge.head`, or is a
-         *     valid two-parent merge; the worker checks, the server trusts). Same effect as `merged`, without requiring
-         *     `pending_merge`. The step must be `merge_state: PENDING`; a replay (step already MERGED and the repository's
-         *     `integration_head == head`) returns the current state.
-         */
-        post: operations["adoptMerge"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/attempts/{attempt_id}/conflict": {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * MERGE attempts only (G4, MR4). Creates RESOLVE step `<stage>.<node>.resolve-<n>` (`writes_code: true`, no
-         *     `depends_on`, the `repository` of the conflicted step), adds it to the `depends_on` of not-yet-started
-         *     dependents of the conflicted step (the original dependency stays, C11), sets the conflicted step to
-         *     `merge_state: CONFLICT`, and clears its repository's `pending_merge` if it pointed at that step. A replay (step
-         *     already CONFLICT) returns the existing latest resolve step.
-         */
-        post: operations["recordConflict"];
+        post: operations["releaseAttempt"];
         delete?: never;
         options?: never;
         head?: never;
@@ -440,10 +383,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Submit the attempt's result in one request of at most 4 MiB (A4, O4). Idempotent per attempt: resending the
+         * Submit the attempt's result in one request of at most 4 MiB (A4, O4); renews the worker's hold on the run
+         *     (NG9). Idempotent per attempt: resending the
          *     same body returns the same response; a different body for a closed attempt returns 409 ATTEMPT_CLOSED.
-         *     Lease gone (including an attempt already expired to LEASE_LOST) returns 409 LEASE_LOST. Over 4 MiB returns
-         *     413 PAYLOAD_TOO_LARGE. A rejected complete (400/409 other than a replay) leaves the attempt RUNNING.
+         *     Lease gone (an attempt already expired to LEASE_LOST, or cancelled by a user release) returns 409 LEASE_LOST.
+         *     Over 4 MiB returns 413 PAYLOAD_TOO_LARGE. A rejected complete (400/409 other than a replay) leaves the attempt RUNNING.
          *     In a CANCELLING run only the attempt and a DONE/NO_OP step status are recorded; see protocol.md §8.
          */
         post: operations["completeAttempt"];
@@ -459,7 +403,6 @@ export interface components {
     schemas: {
         /** Format: uuid */
         Uuid: string;
-        CommitSha: string;
         Slug: string;
         WorkflowVersion: string;
         WorkflowHash: string;
@@ -473,12 +416,12 @@ export interface components {
         /** @enum {string} */
         WorkerMode: "personal" | "share";
         /** @enum {string} */
-        StepType: "plan" | "task" | "synthesis" | "resolve";
+        StepType: "plan" | "task" | "synthesis";
         /**
-         * @description DECLARED from index.yaml; PLAN nodes of a plan step; REPLAN nodes and synthesis of a replan; RESOLVE from a merge conflict.
+         * @description DECLARED from index.yaml; PLAN nodes of a plan step; REPLAN nodes and synthesis of a replan.
          * @enum {string}
          */
-        StepSource: "DECLARED" | "PLAN" | "REPLAN" | "RESOLVE";
+        StepSource: "DECLARED" | "PLAN" | "REPLAN";
         /**
          * @description Derived from the newest run; never stored (K2).
          * @enum {string}
@@ -492,31 +435,31 @@ export interface components {
          */
         StageStatus: "RUNNING" | "PASS" | "NO_OP" | "FAILED" | "CANCELLED";
         /**
-         * @description PENDING waits on dependencies or merges; READY is claimable.
+         * @description PENDING waits on dependencies; READY is claimable (one step of a run runs at a time).
          * @enum {string}
          */
         StepStatus: "PENDING" | "READY" | "RUNNING" | "WAITING_FOR_HITL" | "DONE" | "NO_OP" | "FAILED" | "CANCELLED";
-        /**
-         * @description NONE for steps without code changes; PENDING after a code-writing step finished with a new head; ABANDONED when the run stopped before the merge.
-         * @enum {string}
-         */
-        MergeStateName: "NONE" | "PENDING" | "MERGED" | "CONFLICT" | "ABANDONED";
         /** @enum {string} */
         AttemptStatus: "RUNNING" | "DONE" | "NO_OP" | "NEEDS_HUMAN" | "FAILED" | "CANCELLED" | "LEASE_LOST";
         /** @enum {string} */
         Outcome: "DONE" | "NO_OP" | "NEEDS_HUMAN" | "FAILED" | "CANCELLED";
-        /** @enum {string} */
-        FailureCause: "PROVIDER" | "INVALID_OUTPUT" | "TIMEOUT" | "GIT" | "HARNESS" | "NO_ACCESS" | "START_COMMIT_MISSING" | "INTEGRATION_DIVERGED";
+        /**
+         * @description `BLOCKED`: the agent concluded it cannot do the step; not retried, the step, stage and run fail at once
+         *     (`STEP_BLOCKED`, NG11) and `result_md` is the report. `INVALID_OUTPUT`: unusable agent output. Every cause
+         *     except `BLOCKED` counts against `step_attempts`.
+         * @enum {string}
+         */
+        FailureCause: "PROVIDER" | "INVALID_OUTPUT" | "TIMEOUT" | "HARNESS" | "BLOCKED";
         /**
          * @description Why a task or run is in its status. Clients render their own text.
          * @enum {string}
          */
-        ReasonCode: "NO_ELIGIBLE_WORKER" | "WAITING_FOR_ANSWER" | "STEP_ATTEMPTS_EXHAUSTED" | "START_COMMIT_MISSING" | "INTEGRATION_DIVERGED" | "MERGE_FAILED" | "CANCELLED_BY_USER" | "BRANCH_DELIVERED";
+        ReasonCode: "WAITING_FOR_ANSWER" | "STEP_ATTEMPTS_EXHAUSTED" | "STEP_BLOCKED" | "CANCELLED_BY_USER";
         /** @description `task`, `transcript`, `attempts`, `plan`, `stages/<stage_id>`, `deps/<step_key>` */
         InputRef: string;
         ErrorBody: {
             /** @enum {string} */
-            code: "INVALID_REQUEST" | "WORKFLOW_UNKNOWN" | "UNAUTHORIZED" | "NOT_FOUND" | "INVALID_STATE" | "LEASE_LOST" | "ATTEMPT_CLOSED" | "VERSION_CONFLICT" | "IDEMPOTENCY_CONFLICT" | "INTEGRATION_HEAD_MISMATCH" | "WORKSPACE_ALREADY_SET" | "QUESTION_NOT_OPEN" | "PAYLOAD_TOO_LARGE" | "WORKFLOWS_UNAVAILABLE" | "SCHEMA_MISMATCH" | "INTERNAL";
+            code: "INVALID_REQUEST" | "WORKFLOW_UNKNOWN" | "UNAUTHORIZED" | "NOT_FOUND" | "INVALID_STATE" | "LEASE_LOST" | "ATTEMPT_CLOSED" | "VERSION_CONFLICT" | "IDEMPOTENCY_CONFLICT" | "QUESTION_NOT_OPEN" | "PAYLOAD_TOO_LARGE" | "WORKFLOWS_UNAVAILABLE" | "SCHEMA_MISMATCH" | "INTERNAL";
             message: string;
             details?: {
                 [key: string]: unknown;
@@ -526,7 +469,7 @@ export interface components {
             error: components["schemas"]["ErrorBody"];
         };
         Meta: {
-            /** @example 2.0 */
+            /** @example 3.0 */
             api_version: string;
             server_commit: string;
             /**
@@ -594,63 +537,9 @@ export interface components {
             /** Format: uri */
             notify_webhook_url: string | null;
         };
-        /**
-         * @description A repository as the synthesis chose it: its `origin` URL, or a name the worker resolves to a checkout in its
-         *     workspaces (C18). It identifies the repository within the run and is compared byte for byte.
-         */
-        Repository: string;
-        Workspace: {
-            repository: components["schemas"]["Repository"];
-            base_branch: string;
-            base_commit: components["schemas"]["CommitSha"];
-            /** @description Never under `ginkgo/` */
-            integration_branch: string;
-        };
-        WorkspaceRequest: components["schemas"]["Workspace"];
-        /**
-         * @description The repositories of a run (MR1). Rules the server checks (400 INVALID_REQUEST): every `repository` appears once,
-         *     and every entry has the same `integration_branch`, never under `ginkgo/`. The order is kept and is the order of
-         *     `workspaces` everywhere else.
-         */
-        WorkspaceSet: components["schemas"]["WorkspaceRequest"][];
-        IntentRequest: {
-            workspaces: components["schemas"]["WorkspaceSet"];
-        };
-        RunWorkspace: components["schemas"]["Workspace"] & {
-            integration_head: components["schemas"]["CommitSha"];
-        };
-        Intent: {
-            step_id: components["schemas"]["StepKey"];
-            /** Format: date-time */
-            recorded_at: string;
-            workspaces: components["schemas"]["Workspace"][];
-        };
-        PendingMerge: {
-            step_id: components["schemas"]["StepKey"];
-            head: components["schemas"]["CommitSha"];
-            base: components["schemas"]["CommitSha"];
-        };
-        MergeRef: {
-            step_id: components["schemas"]["StepKey"];
-            head: components["schemas"]["CommitSha"];
-        };
-        PendingStep: {
-            step_id: components["schemas"]["StepKey"];
-            /** @description `ginkgo/<run_id>/<step_id>` */
-            branch: string;
-            head_commit: components["schemas"]["CommitSha"];
-        };
-        MergeRepository: {
-            repository: components["schemas"]["Repository"];
-            integration_branch: string;
-            integration_head: components["schemas"]["CommitSha"];
-            pending_merge: components["schemas"]["PendingMerge"] | null;
-            /** @description Steps of this repository waiting to merge, oldest first (merge_queued_at, then ordinal); at most 20. */
-            pending: components["schemas"]["PendingStep"][];
-        };
-        /** @description Merge state of the run, one entry per repository of `workspaces`, in the same order (MR5). */
-        MergeState: {
-            repositories: components["schemas"]["MergeRepository"][];
+        /** @description The worker holding the run (NG1). */
+        RunWorker: {
+            name: string;
         };
         ClaimRun: {
             run_id: components["schemas"]["Uuid"];
@@ -658,10 +547,6 @@ export interface components {
             workflow_slug: components["schemas"]["Slug"];
             workflow_version: components["schemas"]["WorkflowVersion"];
             workflow_hash: components["schemas"]["WorkflowHash"];
-            /** @description The run's repositories with their integration heads; empty until a synthesis set them (MR1). */
-            workspaces: components["schemas"]["RunWorkspace"][];
-            /** @description Latest integration-branch intent (the whole set) while the run has no workspaces (G1 recovery, MR3); null otherwise. */
-            intent: components["schemas"]["Intent"] | null;
         };
         ClaimStep: {
             step_id: components["schemas"]["StepKey"];
@@ -673,23 +558,12 @@ export interface components {
             local_id: string;
             type: components["schemas"]["StepType"];
             source: components["schemas"]["StepSource"];
-            /** @description Id of the declared step in index.yaml whose instruction applies (a replan synthesis uses its stage's synthesis); null for PLAN, REPLAN nodes and RESOLVE. */
+            /** @description Id of the declared step in index.yaml whose instruction applies (a replan synthesis uses its stage's synthesis); null for PLAN and REPLAN nodes. */
             instruction_step_id: string | null;
             depends_on: components["schemas"]["StepKey"][];
-            writes_code: boolean;
-            /**
-             * @description The repository a code-writing step changes (MR4): the node's `repository`; for RESOLVE, the conflicted step's;
-             *     for a declared code-writing step, the run's only repository when the run has exactly one. Null when the step
-             *     does not write code, or when a declared code-writing step runs in a run with zero or several repositories.
-             */
-            repository: components["schemas"]["Repository"] | null;
             actions: components["schemas"]["ActionId"][];
             /** @description Instruction of a plan-generated node; null otherwise */
             content: string | null;
-            /** @description Set at the first claim of a code-writing step from the integration_head of its repository and reused by every attempt; null when the step has no repository. */
-            start_commit: components["schemas"]["CommitSha"] | null;
-            /** @description For RESOLVE steps, the conflicted step's branch and head. */
-            resolves: components["schemas"]["PendingStep"] | null;
         };
         ClaimLimits: {
             max_plan_steps: number;
@@ -703,18 +577,12 @@ export interface components {
         };
         Claim: {
             attempt_id: components["schemas"]["Uuid"];
-            /** @enum {string} */
-            kind: "STEP" | "MERGE";
             /** Format: date-time */
             lease_expires_at: string;
             run: components["schemas"]["ClaimRun"];
-            /** @description Set when kind = STEP */
-            step: components["schemas"]["ClaimStep"] | null;
+            step: components["schemas"]["ClaimStep"];
             limits: components["schemas"]["ClaimLimits"];
-            /** @description Empty for MERGE. */
             inputs: components["schemas"]["ClaimInput"][];
-            /** @description Set when kind = MERGE */
-            merge: components["schemas"]["MergeState"] | null;
         };
         Node: {
             id: components["schemas"]["NodeId"];
@@ -724,14 +592,6 @@ export interface components {
              * @default []
              */
             depends_on: string[];
-            /** @default false */
-            writes_code: boolean;
-            /**
-             * @description Required when `writes_code` is true and forbidden otherwise (MR4); it must name a repository of the run's
-             *     `workspaces`, or of the `workspaces` sent in the same completion. The server checks these rules after the
-             *     schema: 400 INVALID_REQUEST.
-             */
-            repository?: components["schemas"]["Repository"];
             /** @default [] */
             actions: components["schemas"]["ActionId"][];
         };
@@ -742,26 +602,14 @@ export interface components {
             output_tokens: number;
             cached_tokens: number;
         };
-        BranchDelivered: {
-            repository: components["schemas"]["Repository"];
-            /** @description The run's integration branch */
-            branch: string;
-            commit: components["schemas"]["CommitSha"];
-        };
         /**
          * @description Rules the server applies verbatim (A1, O4):
-         *     - STEP plan DONE: `nodes` (may be empty) are added to the stage with source PLAN.
-         *     - STEP synthesis DONE: either `nodes` (replan: nodes with source REPLAN plus a new synthesis) or `stage_result`
+         *     - Plan DONE: `nodes` (may be empty) are added to the stage with source PLAN.
+         *     - Synthesis DONE: either `nodes` (replan: nodes with source REPLAN plus a new synthesis) or `stage_result`
          *       (closes the stage; the next stage's declared steps are created; the last stage closing makes the run DONE).
          *       Outcome NO_OP on a synthesis closes the stage with NO_OP.
-         *     - `workspaces` only on a synthesis, at most once per run, equal to the intent this step recorded (same entries,
-         *       same order).
-         *     - Node `repository`: required iff `writes_code`; names a repository of the run or of this completion's `workspaces`.
-         *     - `git.head_commit` on code-writing steps; a head different from `start_commit` sets `merge_state: PENDING`.
-         *     - `git.branches_delivered` on the last stage's synthesis records each repository's delivered commit and the run
-         *       reason BRANCH_DELIVERED.
          *     - NEEDS_HUMAN opens one question whose body is `result_md`.
-         *     - MERGE attempts send DONE (no pending merges left in this attempt) or FAILED.
+         *     - CANCELLED puts the step back to READY without counting it (CANCELLED in a CANCELLING run).
          */
         Completion: {
             outcome: components["schemas"]["Outcome"];
@@ -772,16 +620,6 @@ export interface components {
             nodes?: components["schemas"]["Node"][];
             /** @enum {string} */
             stage_result?: "PASS" | "NO_OP";
-            workspaces?: components["schemas"]["WorkspaceSet"];
-            git?: {
-                head_commit?: components["schemas"]["CommitSha"];
-                /**
-                 * @description G7, MR7: one entry per repository whose integration head moved past its base commit, each verified with
-                 *     `ls-remote`. Synthesis only. 400 INVALID_REQUEST when a repository is not one of the run's, appears
-                 *     twice, or `branch` differs from the run's integration branch.
-                 */
-                branches_delivered?: components["schemas"]["BranchDelivered"][];
-            };
             usage?: components["schemas"]["Usage"];
             workflow_version: components["schemas"]["WorkflowVersion"];
             /** @description May be empty for FAILED and CANCELLED */
@@ -790,10 +628,17 @@ export interface components {
         CompletionAck: {
             attempt_id: components["schemas"]["Uuid"];
             status: components["schemas"]["AttemptStatus"];
-            step_status: components["schemas"]["StepStatus"] | null;
+            step_status: components["schemas"]["StepStatus"];
             run_status: components["schemas"]["RunStatus"];
             /** @description Set when the completion opened a question */
             question_number?: number | null;
+        };
+        ReleaseReason: string;
+        RunStatusEntry: {
+            run_id: components["schemas"]["Uuid"];
+            status: components["schemas"]["RunStatus"];
+            /** Format: date-time */
+            finished_at: string | null;
         };
         Run: {
             run_id: components["schemas"]["Uuid"];
@@ -804,8 +649,12 @@ export interface components {
             workflow_version: components["schemas"]["WorkflowVersion"];
             workflow_hash: components["schemas"]["WorkflowHash"];
             limits: components["schemas"]["Limits"];
-            /** @description The run's repositories in declaration order; empty when the run has none (MR1). */
-            workspaces: components["schemas"]["RunWorkspace"][];
+            /**
+             * @description The worker holding the run (NG8, NG9): set by a claim; null again after a release, an expired hold, or when
+             *     the run starts waiting for an answer. A finished run keeps the worker that held it last. Null also when that
+             *     worker row was deleted.
+             */
+            worker: components["schemas"]["RunWorker"] | null;
             /** Format: date-time */
             started_at: string;
             /** Format: date-time */
@@ -813,9 +662,7 @@ export interface components {
         };
         Attempt: {
             attempt_id: components["schemas"]["Uuid"];
-            /** @enum {string} */
-            kind: "STEP" | "MERGE";
-            step_id: components["schemas"]["StepKey"] | null;
+            step_id: components["schemas"]["StepKey"];
             worker_name: string;
             worker_version: string;
             workflow_version: components["schemas"]["WorkflowVersion"] | null;
@@ -836,14 +683,9 @@ export interface components {
             source: components["schemas"]["StepSource"];
             status: components["schemas"]["StepStatus"];
             depends_on: components["schemas"]["StepKey"][];
-            writes_code: boolean;
-            /** @description The repository a code-writing step changes (MR4) */
-            repository: components["schemas"]["Repository"] | null;
             actions: components["schemas"]["ActionId"][];
-            merge_state: components["schemas"]["MergeStateName"];
             /** @description Unsuccessful attempts counted against step_attempts */
             failed_attempts: number;
-            head_commit: components["schemas"]["CommitSha"] | null;
         };
         Stage: {
             stage_id: string;
@@ -860,10 +702,11 @@ export interface components {
         RunResult: {
             run_id: components["schemas"]["Uuid"];
             status: components["schemas"]["RunStatus"];
-            /** @description result.md of the last closed synthesis; null before any stage closed */
+            /**
+             * @description Result of the last closed stage: the result.md of its synthesis, or, for a run FAILED with STEP_BLOCKED, the
+             *     report (result_md) of the BLOCKED attempt (NG11). Null before any stage closed with a result.
+             */
             result_md: string | null;
-            /** @description Branches the last stage delivered, one per changed repository in `workspaces` order; empty when none (MR7). */
-            branches: components["schemas"]["BranchDelivered"][];
         };
     };
     responses: {
@@ -894,7 +737,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description INVALID_STATE, LEASE_LOST, ATTEMPT_CLOSED, VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, INTEGRATION_HEAD_MISMATCH, WORKSPACE_ALREADY_SET, QUESTION_NOT_OPEN */
+        /** @description INVALID_STATE, LEASE_LOST, ATTEMPT_CLOSED, VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, QUESTION_NOT_OPEN */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -1270,6 +1113,38 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    releaseRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    reason?: components["schemas"]["ReleaseReason"];
+                };
+            };
+        };
+        responses: {
+            /** @description The run after the release */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     getSettings: {
         parameters: {
             query?: never;
@@ -1355,6 +1230,38 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    getRunStatuses: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    run_ids: components["schemas"]["Uuid"][];
+                };
+            };
+        };
+        responses: {
+            /** @description Statuses */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        runs: components["schemas"]["RunStatusEntry"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     getAttemptInput: {
         parameters: {
             query: {
@@ -1417,39 +1324,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
-    recordIntent: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IntentRequest"];
-            };
-        };
-        responses: {
-            /** @description Intent recorded */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Intent"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    recordPendingMerge: {
+    releaseAttempt: {
         parameters: {
             query?: never;
             header: {
@@ -1463,121 +1338,18 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    step_id: components["schemas"]["StepKey"];
-                    head: components["schemas"]["CommitSha"];
-                    base: components["schemas"]["CommitSha"];
+                    reason: components["schemas"]["ReleaseReason"];
                 };
             };
         };
         responses: {
-            /** @description Recorded */
+            /** @description Released */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MergeState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    recordMerged: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MergeRef"];
-            };
-        };
-        responses: {
-            /** @description Recorded */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MergeState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    adoptMerge: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MergeRef"];
-            };
-        };
-        responses: {
-            /** @description Recorded */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MergeState"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    recordConflict: {
-        parameters: {
-            query?: never;
-            header: {
-                "X-WORKER-VERSION": components["parameters"]["WorkerVersion"];
-            };
-            path: {
-                attempt_id: components["parameters"]["AttemptId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    step_id: components["schemas"]["StepKey"];
-                };
-            };
-        };
-        responses: {
-            /** @description RESOLVE step created */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        resolve_step_id: components["schemas"]["StepKey"];
-                        merge: components["schemas"]["MergeState"];
-                    };
+                    "application/json": components["schemas"]["CompletionAck"];
                 };
             };
             400: components["responses"]["BadRequest"];

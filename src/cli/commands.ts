@@ -5,11 +5,13 @@ import type { Logger } from "../lib/log.ts";
 import { createAdapter } from "../services/providers/registry.ts";
 import { DEFAULT_TIMINGS, type LiveConfig, type Timings, type WorkerContext } from "../usecases/context.ts";
 import { pullLoop } from "../usecases/pullLoop.ts";
+import { pruneLocalData, scheduleRetention } from "../usecases/retention.ts";
 import {
   claimPidFile,
   readFingerprint,
   readPid,
   releasePidFile,
+  checkHealth,
   reloadLive,
   startupChecks,
   startupCleanup,
@@ -98,9 +100,10 @@ export async function startCommand(env: CommandEnv): Promise<number> {
       (next) => {
         live = next;
         env.log.info("settings.reloaded", {
-          concurrencies: next.settings.worker.concurrencies,
           providers: next.providers.map((p) => p.name),
           mode: next.settings.worker.mode,
+          max_agents: next.settings.worker.max_agents,
+          workspaces: next.settings.worker.workspaces.length,
         });
       },
       (error: unknown) => env.log.error("settings.reload_refused", { error }),
@@ -116,19 +119,28 @@ export async function startCommand(env: CommandEnv): Promise<number> {
       paths: env.paths,
       live: () => live,
       workflowsUrl: started.workflowsUrl,
+      checkHealth: async () => {
+        live = await checkHealth(live, deps);
+      },
       timings,
       log: env.log,
       ...(env.fetch ? { fetchWorkflow: env.fetch } : {}),
     };
     await startupCleanup(env.paths, started.api, env.log, timings);
+    await pruneLocalData(ctx).catch((error: unknown) => env.log.error("retention.failed", { error }));
+    const stopRetention = scheduleRetention(ctx);
     env.log.info("worker.started", {
       name: live.settings.worker.name,
       pid: process.pid,
       providers: live.providers.map((p) => p.name),
-      concurrencies: live.settings.worker.concurrencies,
+      max_agents: live.settings.worker.max_agents,
       mode: live.settings.worker.mode,
     });
-    await pullLoop(ctx, shutdown.signal);
+    try {
+      await pullLoop(ctx, shutdown.signal);
+    } finally {
+      stopRetention();
+    }
     return 0;
   } finally {
     signals.off("SIGTERM", onTerm);

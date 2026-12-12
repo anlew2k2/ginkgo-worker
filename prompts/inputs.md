@@ -9,5 +9,3 @@ Ginkgo prepared these files under `{{inputs_dir}}`:
 - `plan.md`: the result of this stage's plan step, when it has one.
 - `deps/<step>.md`: the results of the steps this step depends on (for a synthesis: every other finished step of the stage).
 - `attempts.md`: earlier attempts of this step and why they did not succeed. Fix those reasons first.
-
-{{workspace_line}}

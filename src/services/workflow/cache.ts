@@ -1,6 +1,6 @@
 // Workflow files of a version (WF18): downloaded from `<workflows_url>/<slug>/<version>/`, checked against the
 // run's `workflow_hash`, and cached forever under data/workflows/<slug>/<version>/ (versions are immutable).
-// A mismatch is never cached; the caller reports FAILED/HARNESS.
+// A mismatch is never cached; the caller reports FAILED/HARNESS, or releases the run when the site is unreachable.
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -22,9 +22,13 @@ export interface LoadedWorkflow {
 }
 
 export class WorkflowUnavailable extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
+  /** The workflows site could not be reached from this machine (network error or timeout), unlike bad content. */
+  readonly unreachable: boolean;
+
+  constructor(message: string, options?: { cause?: unknown; unreachable?: boolean }) {
     super(message, options);
     this.name = "WorkflowUnavailable";
+    this.unreachable = options?.unreachable ?? false;
   }
 }
 
@@ -77,7 +81,7 @@ async function download(fetchImpl: typeof fetch, url: string): Promise<Uint8Arra
   try {
     response = await fetchImpl(url, { signal: AbortSignal.timeout(30_000) });
   } catch (error) {
-    throw new WorkflowUnavailable(`GET ${url} failed`, { cause: error });
+    throw new WorkflowUnavailable(`GET ${url} failed`, { cause: error, unreachable: true });
   }
   if (!response.ok) throw new WorkflowUnavailable(`GET ${url} returned ${response.status}`);
   const bytes = new Uint8Array(await response.arrayBuffer());

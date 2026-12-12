@@ -4,28 +4,7 @@ import { describe, expect, it } from "vitest";
 import { assemblePrompt, fill, KNOWN_PLACEHOLDERS, PROMPTS_DIR, type PromptContext } from "./assemble.ts";
 
 const GOLDEN = join(import.meta.dirname, "../../../test/golden");
-const HEAD = "1".repeat(40);
-const BASE = "2".repeat(40);
-const START = "3".repeat(40);
-const CONFLICTED = "4".repeat(40);
-
-const WEB_HEAD = "5".repeat(40);
-const WEB_BASE = "6".repeat(40);
-
-const workspace = {
-  repository: "git@example.com:acme/app.git",
-  base_branch: "main",
-  base_commit: BASE,
-  integration_branch: "feature/login",
-  integration_head: HEAD,
-};
-const web = {
-  repository: "https://example.com/acme/web.git",
-  base_branch: "develop",
-  base_commit: WEB_BASE,
-  integration_branch: "feature/login",
-  integration_head: WEB_HEAD,
-};
+const RUN_FOLDER = "/home/u/.ginkgo/data/runs/0193f000-0000-7000-8000-000000000001";
 
 function context(extra: Partial<PromptContext>): PromptContext {
   return {
@@ -36,15 +15,12 @@ function context(extra: Partial<PromptContext>): PromptContext {
     resultPath: "/home/u/.ginkgo/data/attempts/A/result.md",
     inputsDir: "/home/u/.ginkgo/data/attempts/A/inputs",
     scratchDir: "/home/u/.ginkgo/data/attempts/A/scratch",
-    workdir: "/home/u/.ginkgo/data/worktrees/A",
-    workspaces: ["/home/u/workspace"],
-    git: { mode: "none" },
-    runWorkspaces: [],
-    stepWorkspace: null,
+    runFolder: RUN_FOLDER,
+    movedFromAnotherWorker: false,
+    workspaces: ["/home/u/workspace", "/home/u/notes"],
     replansLeft: 2,
     maxPlanSteps: 50,
     isLastStage: false,
-    resolve: null,
     instruction: "Do the thing.",
     actions: [],
     ...extra,
@@ -62,17 +38,14 @@ async function allPrompts(dir: string): Promise<string[]> {
 }
 
 describe("prompt assembly", () => {
-  it("plan without a workspace", async () => {
+  it("plan", async () => {
     const text = await assemblePrompt(context({ stepType: "plan", stepId: "intake.plan", stageId: "intake", instruction: "Plan the intake.\n" }));
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "plan.md"));
   });
 
-  it("code-writing plan node with numbered actions", async () => {
+  it("plan node with numbered actions", async () => {
     const text = await assemblePrompt(
       context({
-        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START, resumedFrom: null },
-        runWorkspaces: [workspace, web],
-        stepWorkspace: workspace,
         instruction: "Add the login endpoint.",
         actions: [
           { id: "commit-convention", content: "Use conventional commits." },
@@ -80,80 +53,55 @@ describe("prompt assembly", () => {
         ],
       }),
     );
-    await expect(text).toMatchFileSnapshot(join(GOLDEN, "task-write.md"));
+    await expect(text).toMatchFileSnapshot(join(GOLDEN, "task.md"));
   });
 
-  it("code-writing step resumed from work an earlier attempt kept", async () => {
+  it("synthesis of the last stage", async () => {
     const text = await assemblePrompt(
-      context({
-        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api", startCommit: START, resumedFrom: HEAD },
-        runWorkspaces: [workspace],
-        stepWorkspace: workspace,
-        instruction: "Add the login endpoint.",
-      }),
-    );
-    expect(text).toContain(
-      `starting at commit \`${START}\`. An earlier attempt of this step committed work on this branch of \`${workspace.repository}\` before it asked the user, so the branch is at \`${HEAD}\`.`,
-    );
-  });
-
-  it("synthesis of the last stage of a two-repository run, in its read-only folder", async () => {
-    const text = await assemblePrompt(
-      context({
-        stepType: "synthesis",
-        stepId: "deliver.synthesis",
-        stageId: "deliver",
-        workdir: "/home/u/.ginkgo/data/worktrees/A",
-        git: { mode: "read" },
-        runWorkspaces: [
-          { ...workspace, folder: "/home/u/.ginkgo/data/worktrees/A/app" },
-          { ...web, folder: "/home/u/.ginkgo/data/worktrees/A/web" },
-        ],
-        isLastStage: true,
-        instruction: "Summarize the delivery.",
-      }),
+      context({ stepType: "synthesis", stepId: "deliver.synthesis", stageId: "deliver", isLastStage: true, instruction: "Summarize the delivery." }),
     );
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "synthesis-last.md"));
   });
 
-  it("synthesis that may create the workspaces", async () => {
+  it("synthesis of another stage", async () => {
     const text = await assemblePrompt(context({ stepType: "synthesis", stepId: "intake.synthesis", stageId: "intake", instruction: "Close intake." }));
-    expect(text).toContain("add `workspaces` to a `DONE` decision, listing every repository at once");
-    expect(text).toContain("The run has no repository workspace yet.");
     expect(text).toContain("Later stages read your `result.md` as `stages/intake.md`.");
+    expect(text).not.toContain("This is the last stage");
   });
 
-  it("lists every repository with its folder for a read-only step, and names the step's repository for a code step", async () => {
-    const read = await assemblePrompt(context({ git: { mode: "read" }, runWorkspaces: [{ ...workspace, folder: "/w/A/app" }] }));
-    expect(read).toContain(
-      `- \`${workspace.repository}\`: base branch \`main\` at \`${BASE}\`, integration branch \`feature/login\` at integration head \`${HEAD}\`; read-only worktree at \`/w/A/app\``,
-    );
-    expect(read).toContain("one detached Git worktree per repository of the run");
-    const write = await assemblePrompt(
-      context({
-        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.web", startCommit: WEB_HEAD, resumedFrom: null },
-        runWorkspaces: [workspace, web],
-        stepWorkspace: web,
-      }),
-    );
-    expect(write).toContain(`This step changes one repository, \`${web.repository}\``);
-    expect(write).toContain(`- \`${workspace.repository}\`: base branch`);
-    expect(write).not.toContain("read-only worktree at");
+  it("names the run folder and the workspaces, and has no Git orchestration rules (NG2, NG5)", async () => {
+    const text = await assemblePrompt(context({}));
+    expect(text).toContain(`Your working directory is the run folder \`${RUN_FOLDER}\`.`);
+    expect(text).toContain("You may read the configured workspaces (`/home/u/workspace`, `/home/u/notes`), but write only in the run folder");
+    expect(text).toContain("clone it or add a Git worktree of it inside the run folder");
+    expect(text).not.toMatch(/Never push|integration branch|step branch|writes_code/);
+    expect(await assemblePrompt(context({ workspaces: [] }))).toContain("You may read the configured workspaces (none configured)");
   });
 
-  it("resolve step", async () => {
-    const text = await assemblePrompt(
-      context({
-        stepType: "resolve",
-        stepId: "implement.api.resolve-1",
-        git: { mode: "write", stepBranch: "ginkgo/run-1/implement.api.resolve-1", startCommit: HEAD, resumedFrom: null },
-        runWorkspaces: [workspace],
-        stepWorkspace: workspace,
-        resolve: { stepId: "implement.api", branch: "ginkgo/run-1/implement.api", head: CONFLICTED },
-        instruction: null,
-      }),
+  it("never promises files in the run folder, and says when the run moved here from another worker (NG4, NG9)", async () => {
+    const plain = await assemblePrompt(context({}));
+    expect(plain).toContain("so do not assume any file is there: check what is actually present");
+    expect(plain).not.toContain("moved here from another worker");
+    const moved = await assemblePrompt(context({ movedFromAnotherWorker: true }));
+    expect(moved).toContain(
+      "later steps of the run on this worker find what you leave. This run was moved here from another worker, so the folder started empty: earlier work done on another worker is not in this folder, and neither is its `actions.log`.",
     );
-    await expect(text).toMatchFileSnapshot(join(GOLDEN, "resolve.md"));
+  });
+
+  it("requires the outward-action log in the run folder (NG12)", async () => {
+    const text = await assemblePrompt(context({}));
+    expect(text).toContain("in `actions.log` at the root of the run folder");
+    expect(text).toContain("`<UTC time> | implement.api | <action> | <target> | start`");
+    expect(text).toContain("`<UTC time> | implement.api | <action> | <target> | done | <short result or link>`");
+    expect(text).toContain("never repeat an action already recorded as `done`");
+    expect(text).toContain("check the target's real state");
+  });
+
+  it("passes outputs as files with checksums, and says FAILED is final (NG11, NG14)", async () => {
+    const text = await assemblePrompt(context({}));
+    expect(text).toContain("give each file's path and SHA-256 checksum");
+    expect(text).toContain("Never paste the content of those files into `result.md`");
+    expect(text).toContain("Ginkgo does not retry it: the run ends FAILED with your report");
   });
 
   it("never fills placeholders in workflow text", async () => {

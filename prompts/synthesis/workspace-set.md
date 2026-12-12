@@ -1,1 +1,0 @@
-The run's repositories are already set (listed under Inputs); do not return `workspaces`. If the task now needs a repository that is not in the set, that is a change of scope: return `NEEDS_HUMAN` and explain. To review the code changed so far, compare each repository's base commit with its integration head.

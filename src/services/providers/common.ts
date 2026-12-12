@@ -18,31 +18,7 @@ export function providerEnv(base: Record<string, string | undefined>, input: Lau
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) if (value !== undefined && !isWithheld(key)) env[key] = value;
   env.TMPDIR = input.scratchDir;
-  return withPushGuard(env);
-}
-
-/** Address an agent's `git push` to origin is redirected to; the scheme does not exist, so the push fails. */
-export const DISABLED_PUSH_URL = "ginkgo-agents-must-not-push://disabled";
-
-/**
- * Mistake guard, not a security boundary: through GIT_CONFIG_COUNT the agent's Git sees `push.default=nothing` and
- * an origin push URL that cannot work, so an accidental `git push` fails. The agent still holds the user's
- * credentials. The worker's own Git calls never get this environment.
- */
-export function withPushGuard(env: Record<string, string>): Record<string, string> {
-  const existing = Number(env.GIT_CONFIG_COUNT ?? "0");
-  const start = Number.isSafeInteger(existing) && existing >= 0 ? existing : 0;
-  const guards: [string, string][] = [
-    ["remote.origin.pushurl", DISABLED_PUSH_URL],
-    ["push.default", "nothing"],
-  ];
-  const out = { ...env };
-  guards.forEach(([key, value], i) => {
-    out[`GIT_CONFIG_KEY_${start + i}`] = key;
-    out[`GIT_CONFIG_VALUE_${start + i}`] = value;
-  });
-  out.GIT_CONFIG_COUNT = String(start + guards.length);
-  return out;
+  return env;
 }
 
 const VERSION_TOKEN = /\b([0-9]+\.[0-9]+\.[0-9]+)\b/;
@@ -94,9 +70,21 @@ export function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
-/** Short failure detail: the reason and the end of stderr. */
+/**
+ * Provider text that means it cannot run a session on this machine at the moment: no login or credentials, or an
+ * exhausted quota or usage limit (NG4). A heuristic over the provider's own messages; rate limits and everything
+ * else stay ordinary provider errors.
+ */
+const UNAVAILABLE =
+  /usage limit|quota|credit balance|out of credits|not logged in|please (run )?\/?log ?in|log in again|invalid api key|authentication (failed|required|error)|unauthenticated|unauthorized|\b401\b/i;
+
+/**
+ * A failed session with a short detail (the reason and the end of stderr). It is "unavailable" when the CLI could
+ * not be started at all or its messages say it cannot run here (see UNAVAILABLE), otherwise an ordinary "error".
+ */
 export function failure(reason: string, capture: Capture, usage: UsageReport | null, extra = ""): ProviderOutcome {
   const stderr = capture.stderr.trim().slice(-600);
-  const detail = [reason, extra, stderr ? `stderr: ${stderr}` : ""].filter(Boolean).join("; ");
-  return { kind: "error", detail: detail.slice(0, 2_000), usage };
+  const detail = [reason, extra, stderr ? `stderr: ${stderr}` : ""].filter(Boolean).join("; ").slice(0, 2_000);
+  const unavailable = capture.spawnError !== null || UNAVAILABLE.test(`${reason}\n${extra}\n${capture.stderr.slice(-4_000)}`);
+  return { kind: unavailable ? "unavailable" : "error", detail, usage };
 }

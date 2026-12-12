@@ -19,8 +19,8 @@ export interface SettingsInput {
   url: string;
   token: string;
   providers: string[];
-  concurrencies?: number;
   workspaces?: string[];
+  maxAgents?: number;
   name?: string;
   mode?: string;
 }
@@ -32,7 +32,7 @@ export async function writeSettings(home: TempHome, input: SettingsInput, mode =
       token: input.token,
       name: input.name ?? "test-worker",
       workspaces: input.workspaces ?? [],
-      concurrencies: input.concurrencies ?? 1,
+      ...(input.maxAgents === undefined ? {} : { max_agents: input.maxAgents }),
       providers: input.providers,
       mode: input.mode ?? "share",
     },

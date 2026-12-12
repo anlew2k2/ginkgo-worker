@@ -1,93 +1,109 @@
-// End to end against an in-process fake server: `start` (startup checks, cleanup, pull loop) with the fixture
-// provider, real Git on a local bare origin, plan → task → MERGE → synthesis with branch delivery.
+// End to end against an in-process fake server (API 3.0): `start` (startup checks, cleanup, pull loop) with the
+// fixture provider working in the run folder, plan → nodes → synthesis across two stages, questions, a run that
+// moved from another worker, release when no provider can run (NG4), the user's release and cancel.
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createLogger } from "../src/lib/log.ts";
 import { sleep } from "../src/lib/time.ts";
 import { FakeEngine } from "./helpers/fakeEngine.ts";
 import { FakeServer } from "./helpers/fakeServer.ts";
-import { createOrigin, remoteHead, sh, type GitFixture } from "./helpers/git.ts";
 import { tempHome, writeSettings, type TempHome } from "./helpers/home.ts";
 import { fixtureTask as task, runUntilFinished as runLoop, sampleWorkflow, STAGES, startWorker } from "./helpers/loopHarness.ts";
 
 const TOKEN = "gk_w_loop-test-token";
 
-let fx: GitFixture;
 let home: TempHome;
 let server: FakeServer;
 let engine: FakeEngine;
 
 beforeEach(async () => {
-  fx = await createOrigin();
   home = await tempHome();
   server = new FakeServer(() => engine, TOKEN);
   await server.start();
-  await writeSettings(home, { url: server.url, token: TOKEN, providers: ["fixture"], concurrencies: 2 });
+  await writeSettings(home, { url: server.url, token: TOKEN, providers: ["fixture"], workspaces: [home.dir] });
 });
 
 afterEach(async () => {
   await server.stop();
   await home.cleanup();
-  await fx.cleanup();
 });
 
 async function runUntilFinished(): Promise<void> {
   await runLoop(home, () => engine);
 }
 
-const intake = (origin: string) => `  intake.synthesis:
-    - outcome: DONE
-      stage_result: PASS
-      workspaces: [{repository: "${origin}", base_branch: main, integration_branch: feature/demo}]`;
+function runFolder(): string {
+  return join(home.dir, "data", "runs", engine.runId);
+}
+
+async function promptOf(attempt: string | undefined): Promise<string> {
+  return readFile(join(home.dir, "data", "attempts", attempt ?? "", "prompt.md"), "utf8");
+}
+
+async function until(condition: () => boolean, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!condition() && Date.now() < deadline) await sleep(20);
+  expect(condition()).toBe(true);
+}
+
+const BUILD = `  build.plan:
+    - nodes:
+        - {id: write, content: "Write the notes."}
+        - {id: check, content: "Check the notes.", depends_on: [write]}
+  build.write:
+    - files: {"notes/a.md": "hello\\n"}
+  build.check:
+    - requires: [notes/a.md]`;
 
 describe("pull loop against a fake server", () => {
-  it("runs plan → task → MERGE → synthesis, retrying an invalid result, and delivers the branch", async () => {
+  it("runs both stages in one run folder, retrying an invalid result, with no Git or workspace fields", async () => {
     engine = new FakeEngine(
       STAGES,
       task(`steps:
   intake.plan:
     - json: "{not json"
     - outcome: DONE
-${intake(fx.origin)}
-  build.plan:
-    - nodes:
-        - {id: code, content: "Write the demo file.", writes_code: true, repository: "${fx.origin}"}
-  build.code:
-    - commit: {message: "feat: demo", files: {"demo.txt": "demo\\n"}}`),
+${BUILD}
+  build.synthesis:
+    - requires: [notes/a.md]`),
       await sampleWorkflow(),
     );
     await runUntilFinished();
 
     expect(engine.status).toBe("DONE");
-    const byStep = engine.completions.map((c) => `${c.step ?? "MERGE"}:${c.body.outcome}${c.body.failure ? `/${c.body.failure.cause}` : ""}`);
+    const byStep = engine.completions.map((c) => `${c.step}:${c.body.outcome}${c.body.failure ? `/${c.body.failure.cause}` : ""}`);
     expect(byStep).toEqual([
       "intake.plan:FAILED/INVALID_OUTPUT",
       "intake.plan:DONE",
       "intake.synthesis:DONE",
       "build.plan:DONE",
-      "build.code:DONE",
-      "MERGE:DONE",
+      "build.write:DONE",
+      "build.check:DONE",
       "build.synthesis:DONE",
     ]);
     expect(engine.completions[0]?.body.failure?.detail).toContain("not valid JSON");
-
-    const head = engine.merge?.integrationHead ?? "";
-    expect(remoteHead(fx, "feature/demo")).toBe(head);
-    expect(engine.delivered).toEqual([{ repository: fx.origin, branch: "feature/demo", commit: head }]);
-    sh(fx.seed, ["fetch", "--quiet", "origin"]);
-    expect(sh(fx.seed, ["show", `${head}:demo.txt`])).toBe("demo");
-    expect(remoteHead(fx, `ginkgo/${engine.runId}/build.code`)).toBeNull();
+    expect(engine.rejected).toEqual([]);
+    expect(engine.completions.find((c) => c.step === "build.plan")?.body.nodes).toEqual([
+      { id: "write", content: "Write the notes.", depends_on: [], actions: [] },
+      { id: "check", content: "Check the notes.", depends_on: ["write"], actions: [] },
+    ]);
+    expect(await readFile(join(runFolder(), "notes", "a.md"), "utf8")).toBe("hello\n");
 
     const synthesis = engine.completions.at(-1)?.body;
     expect(synthesis?.stage_result).toBe("PASS");
     expect(synthesis?.usage).toMatchObject({ provider: "fixture" });
     expect(synthesis?.workflow_version).toBe("v1.0.0");
     expect(synthesis?.result_md).not.toContain("```json");
-    const prompt = await readFile(join(home.dir, "data", "attempts", engine.completions.at(-1)?.attempt ?? "", "prompt.md"), "utf8");
-    expect(prompt).toContain("### 1. review-diff");
+    const last = await promptOf(engine.completions.at(-1)?.attempt);
+    expect(last).toContain("### 1. review-diff");
+    expect(last).toContain(`Your working directory is the run folder \`${runFolder()}\`.`);
+    expect(last).toContain(`You may read the configured workspaces (\`${home.dir}\`)`);
+    for (const completion of engine.completions) expect(await promptOf(completion.attempt)).not.toContain("moved here from another worker");
+
     const attemptDirs = await readdir(join(home.dir, "data", "attempts"));
-    expect(attemptDirs.length).toBeGreaterThan(0);
+    expect(attemptDirs.length).toBe(engine.completions.length);
     for (const dir of attemptDirs) expect(existsSync(join(home.dir, "data", "attempts", dir, "scratch"))).toBe(false);
     expect(
       server.requests.filter((r) => r.path !== "/api/v1/meta").every((r) => r.authorization === `Bearer ${TOKEN}` && r.workerVersion === "0.1.0-test"),
@@ -95,108 +111,118 @@ ${intake(fx.origin)}
     expect(await readFile(join(home.dir, "worker.pid"), "utf8").catch(() => "gone")).toBe("gone");
   });
 
-  it("keeps work committed before a question, continues from it after the answer, and merges it on DONE", async () => {
+  it("keeps the run folder across a question, so the attempt after the answer continues from it", async () => {
     engine = new FakeEngine(
       STAGES,
       task(`steps:
-${intake(fx.origin)}
   build.plan:
-    - nodes:
-        - {id: code, content: "Write the demo files.", writes_code: true, repository: "${fx.origin}"}
-  build.code:
+    - nodes: [{id: write, content: "Write the notes."}]
+  build.write:
     - outcome: NEEDS_HUMAN
-      commit: {message: "feat: half", files: {"half.txt": "half\\n"}}
-    - commit: {message: "feat: rest", files: {"rest.txt": "rest\\n"}}`),
+      files: {"half.md": "half\\n"}
+    - requires: [half.md]
+      files: {"rest.md": "rest\\n"}`),
       await sampleWorkflow(),
     );
     engine.autoAnswer = true;
     await runUntilFinished();
 
     expect(engine.status).toBe("DONE");
-    const code = engine.completions.filter((c) => c.step === "build.code").map((c) => c.body.outcome);
-    expect(code).toEqual(["NEEDS_HUMAN", "DONE"]);
-    expect(engine.completions.find((c) => c.step === "build.code")?.body.git).toBeUndefined();
-    const head = engine.merge?.integrationHead ?? "";
-    sh(fx.seed, ["fetch", "--quiet", "origin"]);
-    expect(sh(fx.seed, ["show", `${head}:half.txt`])).toBe("half");
-    expect(sh(fx.seed, ["show", `${head}:rest.txt`])).toBe("rest");
-    const resumed = engine.completions.filter((c) => c.step === "build.code")[1]?.attempt ?? "";
-    expect(await readFile(join(home.dir, "data", "attempts", resumed, "prompt.md"), "utf8")).toContain("An earlier attempt of this step committed work");
+    expect(engine.completions.filter((c) => c.step === "build.write").map((c) => c.body.outcome)).toEqual(["NEEDS_HUMAN", "DONE"]);
+    expect(await readdir(runFolder())).toEqual(["half.md", "rest.md"]);
   });
 
-  it("never merges the commits of a step that returns NO_OP, even work kept before a question", async () => {
-    engine = new FakeEngine(
-      STAGES,
-      task(`steps:
-${intake(fx.origin)}
-  build.plan:
-    - nodes:
-        - {id: code, content: "Write the demo file.", writes_code: true, repository: "${fx.origin}"}
-  build.code:
-    - outcome: NEEDS_HUMAN
-      commit: {message: "feat: half", files: {"half.txt": "half\\n"}}
-    - outcome: NO_OP`),
-      await sampleWorkflow(),
-    );
-    engine.autoAnswer = true;
+  it("tells the agent when the run moved here from another worker (new folder, earlier stage results)", async () => {
+    engine = new FakeEngine(STAGES, task("steps: {}"), await sampleWorkflow(), { intake: "# Intake\n\nDone on another worker.\n" });
     await runUntilFinished();
 
     expect(engine.status).toBe("DONE");
-    const byStep = engine.completions.map((c) => `${c.step ?? "MERGE"}:${c.body.outcome}`);
-    expect(byStep).not.toContain("MERGE:DONE");
-    const noop = engine.completions.find((c) => c.step === "build.code" && c.body.outcome === "NO_OP")?.body;
-    expect(noop?.git?.head_commit).toBe(engine.steps.find((s) => s.key === "build.code")?.start_commit);
-    expect(remoteHead(fx, "feature/demo")).toBe(fx.base);
-    expect(engine.delivered).toEqual([]);
+    const [first, second] = engine.completions;
+    expect(first?.step).toBe("build.plan");
+    expect(await promptOf(first?.attempt)).toContain(
+      "This run was moved here from another worker, so the folder started empty: earlier work done on another worker is not in this folder, and neither is its `actions.log`.",
+    );
+    expect(await promptOf(second?.attempt)).not.toContain("moved here from another worker");
   });
 
-  it("turns a merge conflict into a RESOLVE step that merges, then delivers", async () => {
+  it("sends the agent's own FAILED as BLOCKED with its report, and the run fails without a retry (NG11)", async () => {
     engine = new FakeEngine(
       STAGES,
-      task(`steps:
-${intake(fx.origin)}
-  build.plan:
-    - nodes:
-        - {id: a, content: "Change shared.txt one way.", writes_code: true, repository: "${fx.origin}"}
-        - {id: b, content: "Change shared.txt another way.", writes_code: true, repository: "${fx.origin}"}
-  build.a:
-    - commit: {message: "a", files: {"shared.txt": "from a\\n"}}
-  build.b:
-    - commit: {message: "b", files: {"shared.txt": "from b\\n"}}`),
+      task('steps:\n  intake.plan:\n    - {outcome: FAILED, result_md: "# Blocked\\n\\nThe API is gone."}'),
       await sampleWorkflow(),
     );
     await runUntilFinished();
 
-    expect(engine.status).toBe("DONE");
-    // Whichever of a and b merges second conflicts; its RESOLVE step merges it taking "theirs" (the conflicted side).
-    const resolved = engine.merge?.resolves.map((r) => r.resolves.step_id) ?? [];
-    expect(resolved.length).toBe(1);
-    const conflicted = resolved[0] ?? "";
-    const resolveStep = `${conflicted}.resolve-1`;
-    expect(engine.completions.map((c) => c.step)).toContain(resolveStep);
-    expect(engine.merge?.steps.get(conflicted)?.state).toBe("CONFLICT");
-    expect(engine.merge?.steps.get(resolveStep)?.state).toBe("MERGED");
-    const head = engine.merge?.integrationHead ?? "";
-    expect(engine.delivered.map((d) => d.commit)).toEqual([head]);
-    sh(fx.seed, ["fetch", "--quiet", "origin"]);
-    expect(sh(fx.seed, ["show", `${head}:shared.txt`])).toBe(conflicted === "build.a" ? "from a" : "from b");
+    expect(engine.status).toBe("FAILED");
+    expect(engine.completions).toHaveLength(1);
+    const body = engine.completions[0]?.body;
+    expect(body?.failure?.cause).toBe("BLOCKED");
+    expect(body?.failure?.detail).toContain("The API is gone.");
+    expect(body?.result_md).toContain("The API is gone.");
+  });
+
+  it("releases the run instead of failing the attempt when no provider can run (NG4)", async () => {
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - fail: UNAVAILABLE"), await sampleWorkflow());
+    const worker = startWorker(home);
+    await until(() => engine.releases.length >= 2);
+    expect(await worker.stop()).toBe(0);
+
+    expect(engine.completions).toEqual([]);
+    expect(engine.releases[0]).toMatchObject({ step: "intake.plan" });
+    expect(engine.releases[0]?.reason).toContain("no configured provider can run on this worker: fixture (unavailable)");
+    // Released attempts are listed in attempts.md but never counted as failures.
+    expect(engine.steps.find((s) => s.key === "intake.plan")?.attempts.every((a) => a.status === "CANCELLED")).toBe(true);
+    expect(engine.status).toBe("RUNNING");
+  });
+
+  it("abandons an attempt the user released, and releases the running attempt at shutdown instead of failing it", async () => {
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - sleep_ms: 30000"), await sampleWorkflow());
+    const worker = startWorker(home);
+    await until(() => engine.attempts.size === 1);
+    const [first] = [...engine.attempts.keys()];
+    await sleep(300);
+    engine.releaseByUser();
+    await until(() => engine.attempts.size === 1 && !engine.attempts.has(first ?? ""));
+    const [second] = [...engine.attempts.keys()];
+    expect(await worker.stop()).toBe(0);
+
+    // Neither attempt is completed: the first was dropped (lease lost), the second released by the shutdown.
+    expect(engine.completions).toEqual([]);
+    expect(engine.releases).toEqual([{ attempt: second, step: "intake.plan", reason: "the worker is shutting down" }]);
+    expect(engine.steps.find((s) => s.key === "intake.plan")?.status).toBe("READY");
+  });
+
+  it("stops the older attempt of a run before it starts a newer claim of the same run (NG8 × NG4)", async () => {
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - sleep_ms: 30000"), await sampleWorkflow());
+    const lines: string[] = [];
+    // A heartbeat far away: only the superseding claim can stop the first attempt.
+    const worker = startWorker(home, { timings: { heartbeatMs: 60_000 }, log: createLogger("info", (line) => lines.push(line)) });
+    await until(() => engine.attempts.size === 1);
+    const [first] = [...engine.attempts.keys()];
+    await until(() => lines.some((l) => l.includes('"provider.start"') && l.includes(first ?? "-")));
+    engine.releaseByUser();
+    await until(() => lines.some((l) => l.includes('"provider.start"') && !l.includes(first ?? "-")));
+    const [second] = [...engine.attempts.keys()];
+    expect(await worker.stop()).toBe(0);
+
+    const at = (event: string, id: string | undefined) => lines.findIndex((l) => l.includes(`"${event}"`) && l.includes(id ?? "-"));
+    expect(at("attempt.superseded", first)).toBeGreaterThanOrEqual(0);
+    expect(lines[at("attempt.superseded", first)]).toContain(second);
+    // The first agent had exited (its attempt abandoned) before the second agent started.
+    expect(at("attempt.abandoned", first)).toBeGreaterThan(at("attempt.superseded", first));
+    expect(at("provider.start", second)).toBeGreaterThan(at("attempt.abandoned", first));
+    expect(lines[at("attempt.abandoned", first)]).toContain("superseded");
+    expect(engine.completions).toEqual([]);
   });
 
   it("stops the provider and completes CANCELLED when the run is cancelled", async () => {
-    engine = new FakeEngine(
-      STAGES,
-      task(`steps:
-  intake.plan:
-    - sleep_ms: 30000`),
-      await sampleWorkflow(),
-    );
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - sleep_ms: 30000"), await sampleWorkflow());
     const worker = startWorker(home);
-    while (engine.attempts.size === 0) await sleep(20);
+    await until(() => engine.attempts.size === 1);
     await sleep(300);
     engine.status = "CANCELLING";
     engine.cancelRequested = true;
-    const deadline = Date.now() + 10_000;
-    while (engine.completions.length === 0 && Date.now() < deadline) await sleep(20);
+    await until(() => engine.completions.length === 1, 10_000);
     expect(await worker.stop()).toBe(0);
     expect(engine.completions.map((c) => c.body.outcome)).toEqual(["CANCELLED"]);
   });

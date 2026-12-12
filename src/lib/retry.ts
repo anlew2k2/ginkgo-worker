@@ -1,4 +1,4 @@
-// Retry with backoff for transient failures (K25): network errors, server 5xx, Git transport hiccups.
+// Retry with backoff for transient failures (K25): network errors and server 5xx.
 import { sleep, withJitter } from "./time.ts";
 
 export interface RetryPolicy {

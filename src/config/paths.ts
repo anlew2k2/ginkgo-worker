@@ -8,8 +8,8 @@ export interface Paths {
   pid: string;
   data: string;
   attempts: string;
-  worktrees: string;
-  repos: string;
+  /** One working folder per run this worker held (NG5): `data/runs/<run_id>/`. */
+  runs: string;
   /** Supervisor journal of running provider groups. */
   journal: string;
   /** Attempts this worker holds a lease on (G8 cleanup). */
@@ -35,8 +35,7 @@ export function resolvePaths(env: Record<string, string | undefined> = process.e
     pid: join(home, "worker.pid"),
     data,
     attempts: join(data, "attempts"),
-    worktrees: join(data, "worktrees"),
-    repos: join(data, "repos"),
+    runs: join(data, "runs"),
     journal: join(data, "supervisor"),
     leases: join(data, "leases"),
     workflows: join(data, "workflows"),

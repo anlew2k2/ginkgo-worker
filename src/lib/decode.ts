@@ -82,5 +82,4 @@ export function errnoCode(error: unknown): string | undefined {
   return undefined;
 }
 
-export const COMMIT_SHA = /^[0-9a-f]{40}$/;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

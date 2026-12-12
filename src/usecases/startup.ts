@@ -1,23 +1,22 @@
 // Starting the worker (W5, G8, K26, W6): checks in order (settings → at least one usable provider → GET /meta
 // with the same major API version), then cleanup of what a previous worker process left (provider groups in
-// the journal, attempts still leased), data retention, and SIGHUP reloads of the reloadable keys.
-import { readdir, rm } from "node:fs/promises";
+// the journal, attempts still leased), and SIGHUP reloads of the reloadable keys. Retention (retention.ts) runs
+// right after. Run folders survive a restart: a run continues in them.
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { WorkerApi } from "../client/api.ts";
-import { compareApiVersion } from "../client/version.ts";
+import { WorkerApi } from "../services/ginkgo-client/api.ts";
+import { compareApiVersion } from "../services/ginkgo-client/version.ts";
 import type { Paths } from "../config/paths.ts";
 import { changedRestartKeys, fingerprint, loadSettings, type Fingerprint, type ProviderName, type Settings } from "../config/settings.ts";
 import { asRecord, asString, errnoCode } from "../lib/decode.ts";
 import { readIfExists, writeAtomic } from "../lib/files.ts";
 import type { Logger } from "../lib/log.ts";
-import { clearCheckoutCache } from "../services/git/checkouts.ts";
-import { removeWorktree, worktreeCheckout } from "../services/git/repo.ts";
 import { listLeases, releaseLease } from "../services/leases.ts";
 import { probeProviders } from "../services/providers/registry.ts";
 import type { ProviderAdapter } from "../services/providers/types.ts";
-import { pruneOlderThan, RETENTION_MS } from "../services/retention.ts";
 import { reapJournal } from "../services/supervisor/reap.ts";
-import type { LiveConfig, ServerApi, Timings } from "./context.ts";
+import { sendRelease, type Sender } from "./attempt.ts";
+import type { LiveConfig, Timings } from "./context.ts";
 
 export class StartupError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -96,63 +95,23 @@ export async function releasePidFile(path: string): Promise<void> {
   if ((await readPid(path)) === process.pid) await rm(path, { force: true });
 }
 
-/** G8 and K26: stop leftover provider groups, fail attempts still leased, prune old local data. */
-export async function startupCleanup(paths: Paths, api: Pick<ServerApi, "complete">, log: Logger, timings: Timings): Promise<void> {
+export const CRASH_REASON = "the worker restarted after a crash";
+
+/**
+ * G8, amended: stop leftover provider groups, and release every attempt a crashed worker still leased (not counted;
+ * the run goes back to the pool). FAILED/HARNESS only when the release call fails; a lost lease drops it. Claims are
+ * not paused for this: a crash is no sign that this worker cannot run agents.
+ */
+export async function startupCleanup(paths: Paths, api: Sender["api"], log: Logger, timings: Timings): Promise<void> {
   const reaped = await reapJournal(paths.journal, timings.stopGraceMs);
   for (const group of reaped.groups)
     log.info("startup.provider_group", { attempt_id: group.key, provider: group.label, result: group.result, group_exit: group.groupExit });
   for (const lease of await listLeases(paths.leases)) {
-    if (lease.kind === "STEP") {
-      const body = {
-        outcome: "FAILED" as const,
-        failure: { cause: "HARNESS" as const, detail: "the worker restarted while the attempt ran" },
-        workflow_version: lease.workflow_version,
-        result_md: "",
-      };
-      await api.complete(lease.attempt_id, body).then(
-        () => log.info("startup.attempt_failed", { attempt_id: lease.attempt_id }),
-        (error: unknown) => log.warn("startup.attempt_complete_failed", { attempt_id: lease.attempt_id, error }),
-      );
-    }
+    const target = { attemptId: lease.attempt_id, runId: lease.run_id, workflowVersion: lease.workflow_version };
+    const end = await sendRelease({ api, log, timings }, target, CRASH_REASON);
+    log.info("startup.leftover_attempt", { attempt_id: lease.attempt_id, run_id: lease.run_id, end });
     await releaseLease(paths.leases, lease.attempt_id);
   }
-  const worktrees = await removeLeftoverWorktrees(paths.worktrees);
-  if (worktrees > 0) log.info("startup.worktrees_removed", { count: worktrees });
-  const removed = await pruneOlderThan(paths.attempts, RETENTION_MS);
-  if (removed.length > 0) log.info("startup.retention", { dir: paths.attempts, removed: removed.length });
-}
-
-/** Unregister `path` from its checkout when it is a linked worktree; false when it is not one. */
-async function unregisterWorktree(path: string): Promise<boolean> {
-  const checkout = await worktreeCheckout(path);
-  if (checkout === null) return false;
-  await removeWorktree(checkout, path).catch(() => undefined);
-  return true;
-}
-
-async function childNames(dir: string): Promise<string[]> {
-  return readdir(dir).catch(() => []);
-}
-
-/**
- * Nothing runs yet at startup (the pid file excludes a second worker), so every engine worktree is a leftover of
- * a crashed or interrupted attempt: unregister it from its checkout (freeing its `ginkgo/...` branch), delete it.
- * A read-only step's folder holds one worktree per repository (MR8); those are unregistered too.
- */
-export async function removeLeftoverWorktrees(dir: string): Promise<number> {
-  let names: string[];
-  try {
-    names = await readdir(dir);
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") return 0;
-    throw new Error(`cannot read ${dir}`, { cause: error });
-  }
-  for (const name of names) {
-    const path = join(dir, name);
-    if (!(await unregisterWorktree(path))) for (const child of await childNames(path)) await unregisterWorktree(join(path, child));
-    await rm(path, { recursive: true, force: true });
-  }
-  return names.length;
 }
 
 export async function writeFingerprint(paths: Paths, settings: Settings): Promise<void> {
@@ -169,12 +128,28 @@ export async function readFingerprint(path: string): Promise<{ pid: number; fing
   };
 }
 
+/**
+ * After a release (NG4): at least one configured provider answers its probe again, and the data folder takes a
+ * write. Returns the live config with the providers usable now; throws StartupError otherwise.
+ */
+export async function checkHealth(current: LiveConfig, deps: StartupDeps): Promise<LiveConfig> {
+  const providers = await usableProviders(current.settings, deps);
+  const probe = join(deps.paths.data, `.health-${process.pid}`);
+  try {
+    await mkdir(deps.paths.data, { recursive: true });
+    await writeAtomic(probe, `${new Date().toISOString()}\n`);
+    await rm(probe, { force: true });
+  } catch (error) {
+    throw new StartupError(`the data folder ${deps.paths.data} cannot be written: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  return { settings: current.settings, providers };
+}
+
 /** SIGHUP (W6): reload reloadable keys; refuse restart-only changes and keep the running config on any error. */
 export async function reloadLive(current: LiveConfig, deps: StartupDeps): Promise<LiveConfig> {
   const next = await loadSettings(deps.paths.settings);
   const changed = changedRestartKeys(fingerprint(current.settings), fingerprint(next));
   if (changed.length > 0) throw new StartupError(`these keys need a restart: ${changed.join(", ")}`);
   const providers = await usableProviders(next, deps);
-  if (JSON.stringify(next.worker.workspaces) !== JSON.stringify(current.settings.worker.workspaces)) clearCheckoutCache();
   return { settings: next, providers };
 }

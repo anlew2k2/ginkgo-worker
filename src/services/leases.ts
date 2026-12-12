@@ -1,14 +1,14 @@
 // Attempts this worker holds a lease on, one file per attempt under data/leases/. Written at claim and removed
-// once the attempt is completed or abandoned; a restarted worker completes STEP leftovers FAILED/HARNESS (G8).
+// once the attempt is completed, released or abandoned; a restarted worker completes leftovers FAILED/HARNESS (G8).
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { asOneOf, asRecord, asString, errnoCode } from "../lib/decode.ts";
+import { asRecord, asString, errnoCode } from "../lib/decode.ts";
 import { readIfExists, writeAtomic } from "../lib/files.ts";
 
 export interface LeaseEntry {
   attempt_id: string;
-  kind: "STEP" | "MERGE";
-  step_id: string | null;
+  run_id: string;
+  step_id: string;
   workflow_version: string;
   claimed_at: string;
 }
@@ -32,14 +32,14 @@ function decode(value: unknown): LeaseEntry {
   const r = asRecord(value, "lease");
   return {
     attempt_id: asString(r.attempt_id, "lease.attempt_id", { pattern: SAFE }),
-    kind: asOneOf(r.kind, "lease.kind", ["STEP", "MERGE"] as const),
-    step_id: r.step_id === null ? null : asString(r.step_id, "lease.step_id"),
+    run_id: asString(r.run_id, "lease.run_id"),
+    step_id: asString(r.step_id, "lease.step_id"),
     workflow_version: asString(r.workflow_version, "lease.workflow_version"),
     claimed_at: asString(r.claimed_at, "lease.claimed_at"),
   };
 }
 
-/** Recorded leases; undecodable files are removed. */
+/** Recorded leases; undecodable files (including API 2.0 ones without `run_id`) are removed. */
 export async function listLeases(dir: string): Promise<LeaseEntry[]> {
   let names: string[];
   try {

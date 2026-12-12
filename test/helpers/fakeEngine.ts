@@ -1,74 +1,91 @@
-// A small in-memory engine with the server rules the worker relies on (protocol.md §6-§10, API 2.0), typed by the
-// generated contract. Enough for one run of the sample workflow: readiness, plan nodes with repositories, stage
-// transitions, the workspace set and its intent, merge marking per repository, MERGE jobs, conflicts with RESOLVE
-// steps, retries and branch delivery per repository.
-import { ApiError } from "../../src/client/api.ts";
-import type { components } from "../../src/client/generated/openapi.ts";
-import { FakeMergeServer } from "./fakeMergeServer.ts";
-import { completionError, sameSet, setRuleError } from "./fakeRules.ts";
-
-type S = components["schemas"];
+// A small in-memory engine with the server rules the worker relies on (protocol.md, API 3.0): one step of the run
+// at a time (NG3, nodes in creation order after their dependencies), plan nodes, stage transitions, retries,
+// questions answered at once (autoAnswer), the worker's release (NG4) and the user's release of a held run.
+import { ApiError } from "../../src/services/ginkgo-client/api.ts";
+import type {
+  Claim,
+  ClaimInput,
+  Completion,
+  CompletionAck,
+  Node,
+  RunStatus,
+  StepSource,
+  StepStatus,
+  StepType,
+} from "../../src/services/ginkgo-client/decode.ts";
 
 export interface StageDef {
   id: string;
-  steps: { id: string; type: "plan" | "task" | "synthesis"; depends_on?: string[]; writes_code?: boolean; actions?: string[] }[];
+  steps: { id: string; type: StepType; depends_on?: string[]; actions?: string[] }[];
 }
 
 interface EngineStep {
   key: string;
   stage: string;
   local: string;
-  type: S["StepType"];
-  source: S["StepSource"];
+  type: StepType;
+  source: StepSource;
   instruction_step_id: string | null;
   depends_on: string[];
-  writes_code: boolean;
-  repository: string | null;
   actions: string[];
   content: string | null;
-  status: S["StepStatus"];
-  start_commit: string | null;
-  resolves: S["PendingStep"] | null;
+  status: StepStatus;
   result_md: string | null;
   attempts: { status: string; cause?: string; detail?: string }[];
 }
 
 interface OpenAttempt {
   id: string;
-  kind: "STEP" | "MERGE";
-  step: string | null;
-  inputs: S["ClaimInput"][];
+  step: string;
+  inputs: ClaimInput[];
+}
+
+type StepFields = Pick<EngineStep, "type" | "source" | "instruction_step_id" | "depends_on" | "actions" | "content">;
+
+const COMPLETION_KEYS = ["outcome", "failure", "nodes", "stage_result", "usage", "workflow_version", "result_md"];
+const NODE_KEYS = ["id", "content", "depends_on", "actions"];
+
+function invalidRequest(message: string): ApiError {
+  return new ApiError(400, "INVALID_REQUEST", message);
+}
+
+/** API 3.0 shape rules the real server applies through its schema: no Git or workspace fields anywhere. */
+export function completionError(body: Completion): ApiError | null {
+  const extra = Object.keys(body).find((key) => !COMPLETION_KEYS.includes(key));
+  if (extra) return invalidRequest(`unknown field ${extra}`);
+  for (const node of body.nodes ?? []) {
+    const unknown = Object.keys(node).find((key) => !NODE_KEYS.includes(key));
+    if (unknown) return invalidRequest(`node ${node.id}: unknown field ${unknown}`);
+  }
+  return null;
 }
 
 export class FakeEngine {
   readonly runId = "0193f000-0000-7000-8000-000000000001";
   readonly taskId = "0193f000-0000-7000-8000-000000000002";
-  status: S["RunStatus"] = "RUNNING";
-  reason: S["ReasonCode"] | null = null;
-  workspaces: S["Workspace"][] = [];
-  intent: S["Intent"] | null = null;
-  merge: FakeMergeServer | null = null;
-  delivered: S["BranchDelivered"][] = [];
+  status: RunStatus = "RUNNING";
   readonly steps: EngineStep[] = [];
   readonly stageResults = new Map<string, string>();
-  readonly completions: { attempt: string; step: string | null; body: S["Completion"] }[] = [];
+  readonly completions: { attempt: string; step: string; body: Completion }[] = [];
+  readonly releases: { attempt: string; step: string; reason: string }[] = [];
   readonly attempts = new Map<string, OpenAttempt>();
   cancelRequested = false;
   autoAnswer = false;
   private stageIndex = 0;
   private attemptSeq = 0;
-  private mergeRunning = false;
 
   readonly stages: StageDef[];
   readonly taskContent: string;
   readonly workflow: { slug: string; version: string; hash: string };
   readonly limits = { step_attempts: 2, max_plan_steps: 10, max_replans: 2, step_timeout_minutes: 5 };
 
-  constructor(stages: StageDef[], taskContent: string, workflow: { slug: string; version: string; hash: string }) {
+  /** `done` plays stages that finished earlier (for example on another worker), with their stage results. */
+  constructor(stages: StageDef[], taskContent: string, workflow: { slug: string; version: string; hash: string }, done: Record<string, string> = {}) {
     this.stages = stages;
     this.taskContent = taskContent;
     this.workflow = workflow;
-    this.openStage(0);
+    for (const [stage, result] of Object.entries(done)) this.stageResults.set(stage, result);
+    if (stages.length > 0) this.openStage(this.stageResults.size);
   }
 
   private stage(): StageDef {
@@ -83,59 +100,42 @@ export class FakeEngine {
     return step;
   }
 
+  private addStep(stage: string, local: string, fields: StepFields): void {
+    this.steps.push({ key: `${stage}.${local}`, stage, local, ...fields, status: "PENDING", result_md: null, attempts: [] });
+  }
+
   private openStage(index: number): void {
     this.stageIndex = index;
     const stage = this.stage();
-    for (const def of stage.steps) {
-      this.steps.push({
-        key: `${stage.id}.${def.id}`,
-        stage: stage.id,
-        local: def.id,
+    for (const def of stage.steps)
+      this.addStep(stage.id, def.id, {
         type: def.type,
         source: "DECLARED",
         instruction_step_id: def.id,
         depends_on: (def.depends_on ?? []).map((d) => `${stage.id}.${d}`),
-        writes_code: def.writes_code ?? false,
-        repository: null,
         actions: def.actions ?? [],
         content: null,
-        status: "PENDING",
-        start_commit: null,
-        resolves: null,
-        result_md: null,
-        attempts: [],
       });
+  }
+
+  private finished(key: string): boolean {
+    const status = this.find(key).status;
+    return status === "DONE" || status === "NO_OP";
+  }
+
+  /** NG3: nothing while a step runs or waits; otherwise the first step, in creation order, whose dependencies are done. */
+  private next(): EngineStep | null {
+    const current = this.steps.filter((s) => s.stage === this.stage().id);
+    if (current.some((s) => s.status === "RUNNING" || s.status === "WAITING_FOR_HITL")) return null;
+    for (const step of current.filter((s) => s.status === "PENDING" || s.status === "READY")) {
+      if (step.type !== "synthesis" && step.depends_on.every((d) => this.finished(d))) return step;
+      if (step.type === "synthesis" && current.every((s) => s === step || this.finished(s.key))) return step;
     }
-    this.readiness();
+    return null;
   }
 
-  private mergeState(key: string): string {
-    return this.merge?.steps.get(key)?.state ?? "NONE";
-  }
-
-  private satisfied(key: string): boolean {
-    const d = this.find(key);
-    if (this.mergeState(key) === "CONFLICT") {
-      const resolve = this.steps.filter((s) => s.resolves?.step_id === key).at(-1);
-      return resolve !== undefined && this.satisfied(resolve.key);
-    }
-    return (d.status === "DONE" || d.status === "NO_OP") && (this.mergeState(key) === "NONE" || this.mergeState(key) === "MERGED");
-  }
-
-  private readiness(): void {
-    const pendingMerge = this.merge?.anyPending() ?? false;
-    for (const step of this.steps.filter((s) => s.status === "PENDING" && s.stage === this.stage().id)) {
-      if (step.type !== "synthesis") {
-        if (step.depends_on.every((d) => this.satisfied(d))) step.status = "READY";
-        continue;
-      }
-      const others = this.steps.filter((s) => s.stage === step.stage && s.key !== step.key);
-      if (others.every((s) => s.status === "DONE" || s.status === "NO_OP") && !pendingMerge) step.status = "READY";
-    }
-  }
-
-  private inputsFor(step: EngineStep): S["ClaimInput"][] {
-    const inputs: S["ClaimInput"][] = [
+  private inputsFor(step: EngineStep): ClaimInput[] {
+    const inputs: ClaimInput[] = [
       { name: "task.md", ref: "task" },
       { name: "transcript.md", ref: "transcript" },
     ];
@@ -144,59 +144,31 @@ export class FakeEngine {
     if (plan && step.type !== "plan") inputs.push({ name: "plan.md", ref: "plan" });
     const deps =
       step.type === "synthesis"
-        ? this.steps.filter((s) => s.stage === step.stage && s.key !== step.key && (s.status === "DONE" || s.status === "NO_OP")).map((s) => s.key)
-        : step.resolves
-          ? [step.resolves.step_id]
-          : step.depends_on;
+        ? this.steps.filter((s) => s.stage === step.stage && s.key !== step.key && this.finished(s.key)).map((s) => s.key)
+        : step.depends_on;
     for (const d of deps) inputs.push({ name: `deps/${d}.md`, ref: `deps/${d}` });
     inputs.push({ name: "attempts.md", ref: "attempts" });
     return inputs;
   }
 
-  private runClaim(): S["ClaimRun"] {
-    const merge = this.merge;
-    return {
-      run_id: this.runId,
-      task_id: this.taskId,
-      workflow_slug: this.workflow.slug,
-      workflow_version: this.workflow.version,
-      workflow_hash: this.workflow.hash,
-      workspaces: merge ? this.workspaces.map((ws) => ({ ...ws, integration_head: merge.repo(ws.repository).integrationHead })) : [],
-      intent: this.workspaces.length > 0 ? null : this.intent,
-    };
-  }
-
-  claim(): S["Claim"] | null {
+  claim(): Claim | null {
     if (this.status !== "RUNNING") return null;
+    const step = this.next();
+    if (!step) return null;
     const id = `0193f000-0000-7000-8000-${String(++this.attemptSeq).padStart(12, "0")}`;
-    const lease = new Date(Date.now() + 300_000).toISOString();
-    const limits = {
-      max_plan_steps: this.limits.max_plan_steps,
-      replans_left: this.limits.max_replans,
-      step_timeout_minutes: this.limits.step_timeout_minutes,
-    };
-    const merge = this.merge?.state();
-    if (merge && this.merge?.anyPending() && !this.mergeRunning) {
-      this.mergeRunning = true;
-      this.attempts.set(id, { id, kind: "MERGE", step: null, inputs: [] });
-      return { attempt_id: id, kind: "MERGE", lease_expires_at: lease, run: this.runClaim(), step: null, limits, inputs: [], merge };
-    }
-    const step = this.steps.find((s) => s.status === "READY");
-    if (!step) {
-      this.attemptSeq--;
-      return null;
-    }
     step.status = "RUNNING";
-    // H6: a declared code-writing step gets the run's only repository at its first claim.
-    if (step.writes_code && step.repository === null && this.workspaces.length === 1) step.repository = this.workspaces[0]?.repository ?? null;
-    if (step.repository !== null && step.start_commit === null && this.merge) step.start_commit = this.merge.repo(step.repository).integrationHead;
     const inputs = this.inputsFor(step);
-    this.attempts.set(id, { id, kind: "STEP", step: step.key, inputs });
+    this.attempts.set(id, { id, step: step.key, inputs });
     return {
       attempt_id: id,
-      kind: "STEP",
-      lease_expires_at: lease,
-      run: this.runClaim(),
+      lease_expires_at: new Date(Date.now() + 300_000).toISOString(),
+      run: {
+        run_id: this.runId,
+        task_id: this.taskId,
+        workflow_slug: this.workflow.slug,
+        workflow_version: this.workflow.version,
+        workflow_hash: this.workflow.hash,
+      },
       step: {
         step_id: step.key,
         stage_id: step.stage,
@@ -207,16 +179,11 @@ export class FakeEngine {
         source: step.source,
         instruction_step_id: step.instruction_step_id,
         depends_on: step.depends_on,
-        writes_code: step.writes_code,
-        repository: step.repository,
         actions: step.actions,
         content: step.content,
-        start_commit: step.repository !== null ? step.start_commit : null,
-        resolves: step.resolves,
       },
-      limits,
+      limits: { max_plan_steps: this.limits.max_plan_steps, replans_left: this.limits.max_replans, step_timeout_minutes: this.limits.step_timeout_minutes },
       inputs,
-      merge: null,
     };
   }
 
@@ -226,7 +193,7 @@ export class FakeEngine {
     if (ref === "task") return this.taskContent;
     if (ref === "transcript") return "# Transcript\n\n_None._\n";
     if (ref.startsWith("stages/")) return this.stageResults.get(ref.slice("stages/".length)) ?? "";
-    const step = this.find(attempt.step ?? "");
+    const step = this.find(attempt.step);
     if (ref === "plan") return this.steps.find((s) => s.stage === step.stage && s.type === "plan")?.result_md ?? "";
     if (ref.startsWith("deps/")) return this.find(ref.slice("deps/".length)).result_md ?? "";
     if (ref === "attempts") {
@@ -236,87 +203,59 @@ export class FakeEngine {
     return null;
   }
 
-  readonly intentCalls: S["Workspace"][][] = [];
+  /** NG10: the run's status, as POST /run-statuses reports it for the runs this worker had attempts in. */
+  runStatuses(runIds: readonly string[]): { run_id: string; status: RunStatus; finished_at: string | null }[] {
+    if (!runIds.includes(this.runId) || this.attemptSeq === 0) return [];
+    const finished = this.status === "DONE" || this.status === "FAILED" || this.status === "CANCELLED";
+    return [{ run_id: this.runId, status: this.status, finished_at: finished ? new Date().toISOString() : null }];
+  }
 
-  /** POST intents (protocol.md §7a): synthesis STEP attempts only; set rules; idempotent per step; last one wins. */
-  recordIntent(attemptId: string, workspaces: S["Workspace"][]): S["Intent"] {
-    this.intentCalls.push(workspaces);
+  /** NG4, worker side: the attempt is cancelled without counting and the step can run again (on any worker). */
+  release(attemptId: string, reason: string): CompletionAck {
     const attempt = this.attempts.get(attemptId);
-    const step = attempt?.step ? this.find(attempt.step) : null;
-    if (attempt?.kind !== "STEP" || step?.type !== "synthesis") throw new ApiError(409, "INVALID_STATE", "not a synthesis attempt");
-    const rule = setRuleError(workspaces);
-    if (rule) throw rule;
-    if (this.workspaces.length > 0) throw new ApiError(409, "WORKSPACE_ALREADY_SET", "the run has workspaces");
-    if (this.intent?.step_id === step.key && sameSet(this.intent.workspaces, workspaces)) return this.intent;
-    this.intent = { step_id: step.key, recorded_at: new Date().toISOString(), workspaces };
-    return this.intent;
+    if (!attempt) throw new ApiError(409, "LEASE_LOST", "lease lost");
+    if (reason.length < 1 || reason.length > 2_000) throw invalidRequest("reason must have 1 to 2000 characters");
+    this.attempts.delete(attemptId);
+    this.releases.push({ attempt: attemptId, step: attempt.step, reason });
+    const step = this.find(attempt.step);
+    // protocol.md §10: a released attempt renders as `- Attempt <i> — CANCELLED (released by worker): <reason>`.
+    step.attempts.push({ status: "CANCELLED", cause: "released by worker", detail: reason });
+    step.status = "READY";
+    return { attempt_id: attemptId, status: "CANCELLED", step_status: step.status, run_status: this.status, question_number: null };
   }
 
-  conflict(stepKey: string, resolveKey: string): void {
-    const conflicted = this.find(stepKey);
-    const branch = this.merge?.steps.get(stepKey);
-    if (!branch) throw new Error("no merge state");
-    const resolve: EngineStep = {
-      key: resolveKey,
-      stage: conflicted.stage,
-      local: resolveKey.slice(conflicted.stage.length + 1),
-      type: "resolve",
-      source: "RESOLVE",
-      instruction_step_id: null,
-      depends_on: [],
-      writes_code: true,
-      repository: branch.repository,
-      actions: [],
-      content: null,
-      status: "PENDING",
-      start_commit: null,
-      resolves: { step_id: stepKey, branch: branch.branch, head_commit: branch.head_commit },
-      result_md: null,
-      attempts: [],
-    };
-    this.steps.push(resolve);
-    for (const s of this.steps) if (s.status === "PENDING" && s.depends_on.includes(stepKey)) s.depends_on.push(resolveKey);
-    this.readiness();
-  }
-
-  mergeChanged(): void {
-    this.readiness();
+  /** NG4, user side: POST /runs/{id}/release closes the running attempt; the worker learns it from a 409. */
+  releaseByUser(): void {
+    for (const attempt of this.attempts.values()) this.find(attempt.step).status = "READY";
+    this.attempts.clear();
   }
 
   /** Rejected completions (400/409): the attempt stays RUNNING, as on the server. */
-  readonly rejected: { attempt: string; body: S["Completion"]; error: string }[] = [];
+  readonly rejected: { attempt: string; body: Completion; error: string }[] = [];
 
-  complete(attemptId: string, body: S["Completion"]): S["CompletionAck"] | "LEASE_LOST" {
+  complete(attemptId: string, body: Completion): CompletionAck | "LEASE_LOST" {
     const attempt = this.attempts.get(attemptId);
     if (!attempt) return "LEASE_LOST";
-    const step = attempt.step ? this.find(attempt.step) : null;
-    const error = completionError(body, {
-      kind: attempt.kind,
-      stepType: step?.type ?? null,
-      runWorkspaces: this.workspaces,
-      intent: this.intent,
-      stepId: step?.key ?? null,
-    });
+    const step = this.find(attempt.step);
+    const error = completionError(body);
     if (error) {
       this.rejected.push({ attempt: attemptId, body, error: error.message });
       throw error;
     }
     this.attempts.delete(attemptId);
     this.completions.push({ attempt: attemptId, step: attempt.step, body });
-    if (attempt.kind === "MERGE") {
-      this.mergeRunning = false;
-      if (body.outcome === "FAILED" && body.failure?.cause === "INTEGRATION_DIVERGED") this.status = "FAILED";
-      this.readiness();
-      return { attempt_id: attemptId, status: body.outcome === "DONE" ? "DONE" : "FAILED", step_status: null, run_status: this.status, question_number: null };
-    }
-    if (!step) throw new Error("a STEP attempt without a step");
     this.applyStep(step, body);
-    this.readiness();
     return { attempt_id: attemptId, status: body.outcome, step_status: step.status, run_status: this.status, question_number: null };
   }
 
-  private applyStep(step: EngineStep, body: S["Completion"]): void {
+  private applyStep(step: EngineStep, body: Completion): void {
     step.attempts.push({ status: body.outcome, ...(body.failure ? { cause: body.failure.cause, detail: body.failure.detail } : {}) });
+    if (body.failure?.cause === "BLOCKED") {
+      // NG11: the agent's own conclusion is final: no retry, the run fails at once.
+      step.status = "FAILED";
+      this.status = "FAILED";
+      return;
+    }
     if (body.outcome === "FAILED" || body.outcome === "CANCELLED") {
       const failed = step.attempts.filter((a) => a.status === "FAILED").length;
       step.status = failed >= this.limits.step_attempts ? "FAILED" : "READY";
@@ -330,43 +269,22 @@ export class FakeEngine {
     }
     step.status = body.outcome;
     step.result_md = body.result_md;
-    // Workspaces are applied before nodes, so nodes can name the repositories they create (protocol.md §8).
-    if (body.workspaces) {
-      this.workspaces = body.workspaces;
-      this.intent = null;
-      this.merge = new FakeMergeServer(body.workspaces.map((ws) => ({ ...ws, integration_head: ws.base_commit })));
-    }
-    const head = body.git?.head_commit;
-    if (head && this.merge && step.repository !== null && head !== step.start_commit)
-      this.merge.addPending(step.key, `ginkgo/${this.runId}/${step.key}`, head, step.repository);
-    if (body.git?.branches_delivered) {
-      this.delivered = body.git.branches_delivered;
-      this.reason = "BRANCH_DELIVERED";
-    }
-    for (const node of body.nodes ?? []) {
-      this.steps.push({
-        key: `${step.stage}.${node.id}`,
-        stage: step.stage,
-        local: node.id,
-        type: "task",
-        source: step.type === "plan" ? "PLAN" : "REPLAN",
-        instruction_step_id: null,
-        depends_on: (node.depends_on ?? []).map((d) => `${step.stage}.${d}`),
-        writes_code: node.writes_code ?? false,
-        repository: node.repository ?? null,
-        actions: node.actions ?? [],
-        content: node.content,
-        status: "PENDING",
-        start_commit: null,
-        resolves: null,
-        result_md: null,
-        attempts: [],
-      });
-    }
+    for (const node of body.nodes ?? []) this.addNode(step, node);
     if (step.type === "synthesis" && (body.stage_result || body.outcome === "NO_OP")) {
       this.stageResults.set(step.stage, body.result_md);
       if (this.stageIndex + 1 < this.stages.length) this.openStage(this.stageIndex + 1);
       else this.status = "DONE";
     }
+  }
+
+  private addNode(step: EngineStep, node: Node): void {
+    this.addStep(step.stage, node.id, {
+      type: "task",
+      source: step.type === "plan" ? "PLAN" : "REPLAN",
+      instruction_step_id: null,
+      depends_on: node.depends_on.map((d) => `${step.stage}.${d}`),
+      actions: node.actions,
+      content: node.content,
+    });
   }
 }

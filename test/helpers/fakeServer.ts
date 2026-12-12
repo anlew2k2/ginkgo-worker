@@ -4,11 +4,10 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, normalize } from "node:path";
-import { ApiError } from "../../src/client/api.ts";
-import type { components } from "../../src/client/generated/openapi.ts";
+import { ApiError } from "../../src/services/ginkgo-client/api.ts";
+import type { Completion, ErrorCode, Meta, ReleaseRequest, RunStatusesRequest } from "../../src/services/ginkgo-client/decode.ts";
 import type { FakeEngine } from "./fakeEngine.ts";
 
-type S = components["schemas"];
 export const WORKFLOWS_DIR = join(import.meta.dirname, "../fixtures/workflows");
 
 export interface RecordedRequest {
@@ -23,7 +22,7 @@ function send(res: ServerResponse, status: number, body?: unknown, type = "appli
   res.end(body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body));
 }
 
-function error(res: ServerResponse, status: number, code: S["ErrorBody"]["code"], message: string): void {
+function error(res: ServerResponse, status: number, code: ErrorCode, message: string): void {
   send(res, status, { error: { code, message } });
 }
 
@@ -87,14 +86,15 @@ export class FakeServer {
       authorization: req.headers.authorization,
       workerVersion: typeof req.headers["x-worker-version"] === "string" ? req.headers["x-worker-version"] : undefined,
     });
-    if (path === "/api/v1/meta")
-      return send(res, 200, { api_version: "2.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies S["Meta"]);
+    if (path === "/api/v1/meta") return send(res, 200, { api_version: "3.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies Meta);
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(res, 401, "UNAUTHORIZED", "bad token");
     const engine = this.engine();
     if (path === "/api/v1/claims" && req.method === "POST") {
       const claim = engine.claim();
       return claim ? send(res, 200, claim) : send(res, 204);
     }
+    if (path === "/api/v1/run-statuses" && req.method === "POST")
+      return send(res, 200, { runs: engine.runStatuses(as<RunStatusesRequest>(await readBody(req)).run_ids) });
     const match = /^\/api\/v1\/attempts\/([^/]+)\/([a-z-]+)$/.exec(path);
     if (!match?.[1] || !match[2]) return error(res, 404, "NOT_FOUND", path);
     const [, attemptId, action] = match;
@@ -109,23 +109,12 @@ export class FakeServer {
         lease_expires_at: new Date(Date.now() + 300_000).toISOString(),
         cancel_requested: engine.cancelRequested || engine.status !== "RUNNING",
       });
-    if (action === "intents") return send(res, 200, engine.recordIntent(attemptId, as<S["IntentRequest"]>(payload).workspaces));
+    if (action === "release") {
+      return send(res, 200, engine.release(attemptId, as<ReleaseRequest>(payload).reason));
+    }
     if (action === "complete") {
-      const ack = engine.complete(attemptId, as<S["Completion"]>(payload));
+      const ack = engine.complete(attemptId, as<Completion>(payload));
       return ack === "LEASE_LOST" ? error(res, 409, "LEASE_LOST", "lease lost") : send(res, 200, ack);
-    }
-    const merge = engine.merge;
-    if (!merge || engine.attempts.get(attemptId)?.kind !== "MERGE") return error(res, 409, "INVALID_STATE", "not a MERGE attempt");
-    if (action === "pending-merge") return send(res, 200, await merge.pendingMerge(attemptId, as<S["PendingMerge"]>(payload)));
-    if (action === "merged" || action === "adopt") {
-      const state = await merge[action](attemptId, as<S["MergeRef"]>(payload));
-      engine.mergeChanged();
-      return send(res, 200, state);
-    }
-    if (action === "conflict") {
-      const result = await merge.conflict(attemptId, as<{ step_id: string }>(payload));
-      engine.conflict(as<{ step_id: string }>(payload).step_id, result.resolve_step_id);
-      return send(res, 200, { resolve_step_id: result.resolve_step_id, merge: merge.state() });
     }
     return error(res, 404, "NOT_FOUND", path);
   }

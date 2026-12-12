@@ -1,21 +1,14 @@
-// Running the agent (K17, K18, O5): a fresh session per provider, in `worker.providers` order. A provider
-// failure moves on to the next usable provider (the attempt's worktrees are reset first); when all fail the
-// attempt is FAILED/PROVIDER. The step timeout covers the whole attempt: FAILED/TIMEOUT. Cancel, lease loss
-// and shutdown stop the group and surface as the signal's reason.
+// Running the agent (K17, K18, O5): a fresh session per provider, in `worker.providers` order, all in the run
+// folder. A provider failure moves on to the next usable provider; when every provider failed the attempt is
+// FAILED/PROVIDER, except when none of them could run at all (not installed, no login, quota exhausted): then
+// the worker cannot do the run and releases it (NG4). The step timeout covers the whole attempt: FAILED/TIMEOUT.
+// Cancel, lease loss and shutdown stop the group and surface as the signal's reason.
 import { rm } from "node:fs/promises";
-import type { Usage } from "../client/decode.ts";
-import { AttemptFailure } from "../domain/failure.ts";
-import { resetWorktree } from "../services/git/repo.ts";
+import type { Usage } from "../services/ginkgo-client/decode.ts";
+import { AttemptFailure, ReleaseRequired } from "../domain/failure.ts";
 import type { LaunchInput, ProviderAdapter } from "../services/providers/types.ts";
 import { runSupervised } from "../services/supervisor/supervisor.ts";
 import type { WorkerContext } from "./context.ts";
-
-/** A worktree to put back before a fallback provider runs: on `branch` at `commit`, or detached (branch null). */
-export interface WorktreeReset {
-  path: string;
-  commit: string;
-  branch: string | null;
-}
 
 export interface ProviderRunInput {
   attemptId: string;
@@ -24,8 +17,6 @@ export interface ProviderRunInput {
   resultPath: string;
   deadline: number;
   signal: AbortSignal;
-  /** Worktrees to put back before a fallback provider runs: the code worktree, or each read-only worktree. */
-  resets: readonly WorktreeReset[];
 }
 
 export interface ProviderRun {
@@ -33,14 +24,12 @@ export interface ProviderRun {
 }
 
 export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" | "log">, input: ProviderRunInput): Promise<ProviderRun> {
-  if (input.providers.length === 0) throw new AttemptFailure("PROVIDER", "no usable provider is configured on this worker");
+  if (input.providers.length === 0) throw new ReleaseRequired("no usable provider is configured on this worker");
   const errors: string[] = [];
+  let unavailable = 0;
   let usage: Usage | null = null;
   for (const [index, provider] of input.providers.entries()) {
-    if (index > 0) {
-      await rm(input.resultPath, { force: true });
-      for (const reset of input.resets) await resetWorktree(reset.path, reset.commit, reset.branch);
-    }
+    if (index > 0) await rm(input.resultPath, { force: true });
     const remaining = input.deadline - Date.now();
     if (remaining <= 0)
       throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);
@@ -63,8 +52,10 @@ export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" 
       ? { provider: provider.name, ...outcome.usage }
       : { provider: provider.name, model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
     if (outcome.kind === "ok") return { usage };
-    ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, detail: outcome.detail });
-    errors.push(`${provider.name}: ${outcome.detail}`);
+    if (outcome.kind === "unavailable") unavailable++;
+    ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
+    errors.push(`${provider.name}${outcome.kind === "unavailable" ? " (unavailable)" : ""}: ${outcome.detail}`);
   }
+  if (unavailable === input.providers.length) throw new ReleaseRequired(`no configured provider can run on this worker: ${errors.join(" | ")}`);
   throw new AttemptFailure("PROVIDER", `every provider failed: ${errors.join(" | ")}`);
 }

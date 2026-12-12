@@ -10,13 +10,19 @@ import { expandHome } from "./paths.ts";
 export const PROVIDER_NAMES = ["claude", "codex", "antigravity", "cursor", "fixture"] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
+/** NG8: at most 2 agents at once; the server answers 204 to a worker that already runs that many. */
+export const MAX_AGENTS = 2;
+export const DEFAULT_MAX_AGENTS = 2;
+
 export interface Settings {
   server: { url: string };
   worker: {
     token: string;
     name: string;
+    /** Folders the agent may read (NG5); it writes only in the run folder and its attempt directory. */
     workspaces: string[];
-    concurrencies: number;
+    /** NG8: agents run at once, each on a different run (a run still runs one step at a time). */
+    max_agents: number;
     providers: ProviderName[];
     mode: "personal" | "share";
   };
@@ -38,7 +44,8 @@ export function decodeSettings(value: unknown): Settings {
   const server = asRecord(root.server, "server");
   onlyKeys(server, "server", ["url"]);
   const worker = asRecord(root.worker, "worker");
-  onlyKeys(worker, "worker", ["token", "name", "workspaces", "concurrencies", "providers", "mode"]);
+  if ("concurrencies" in worker) throw new DecodeError("worker.concurrencies", "is no longer supported; use worker.max_agents (1 or 2, NG8)");
+  onlyKeys(worker, "worker", ["token", "name", "workspaces", "max_agents", "providers", "mode"]);
   const url = asString(server.url, "server.url", { pattern: /^https?:\/\/[^\s/]+(\/\S*)?$/ }).replace(/\/+$/, "");
   const providers = asArray(worker.providers, "worker.providers").map((p, i) => asOneOf(p, `worker.providers[${i}]`, PROVIDER_NAMES));
   if (providers.length === 0) throw new DecodeError("worker.providers", "must list at least one provider");
@@ -51,7 +58,7 @@ export function decodeSettings(value: unknown): Settings {
       workspaces: (worker.workspaces === undefined ? [] : asArray(worker.workspaces, "worker.workspaces")).map((w, i) =>
         resolve(expandHome(asString(w, `worker.workspaces[${i}]`, { min: 1 }))),
       ),
-      concurrencies: worker.concurrencies === undefined ? 1 : asInt(worker.concurrencies, "worker.concurrencies", { min: 1, max: 64 }),
+      max_agents: worker.max_agents === undefined ? DEFAULT_MAX_AGENTS : asInt(worker.max_agents, "worker.max_agents", { min: 1, max: MAX_AGENTS }),
       providers,
       mode: worker.mode === undefined ? "share" : asOneOf(worker.mode, "worker.mode", ["personal", "share"] as const),
     },

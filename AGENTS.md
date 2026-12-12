@@ -1,6 +1,6 @@
 # ginkgo-worker
 
-Ginkgo v3 worker: an npm CLI run on contributors' machines. It pulls work from `ginkgo-server` over REST, assembles prompts, runs agent CLIs under supervision, validates their results, does all Git, and reports back. It never touches a database. Spec (Vietnamese): `adrs/harness-sdlc/personal-agentic-software-factory/v3/` (`worker.md`, `operations.md`, `workflows.md`, `decisions.md`, `scope.md`). Contract: `contracts/server-openapi.yaml` (copied from `ginkgo-server/docs/openapi.yaml`) plus `ginkgo-server/docs/protocol.md`. The spec wins over code comments.
+Ginkgo v3 worker: an npm CLI run on contributors' machines. It takes runs from `ginkgo-server` over REST (API 3.0, NG1–NG14) and runs up to two agents at once, assembles prompts, runs agent CLIs under supervision in the run folder, validates their results, and reports back or releases the run. It never touches a database and does no Git. Spec (Vietnamese): `adrs/harness-sdlc/personal-agentic-software-factory/v3/` (`worker.md`, `operations.md`, `workflows.md`, `decisions.md`, `scope.md`). Contract: `contracts/server-openapi.yaml` (copied from `ginkgo-server/docs/openapi.yaml`) plus `ginkgo-server/docs/protocol.md`. The spec wins over code comments.
 
 ## Commands
 
@@ -12,10 +12,10 @@ Ginkgo v3 worker: an npm CLI run on contributors' machines. It pulls work from `
 | Types / lint | `pnpm typecheck`, `pnpm lint` (oxlint type-aware, `.oxlintrc.json`) |
 | Format | `pnpm format` (Prettier (`.prettierrc.json`, width 160), `.ts` files only); `pnpm format:check` in `check` |
 | Size cap (512 lines) / layering | `pnpm check:size`, `pnpm check:imports` |
-| Tests | `pnpm test` (unit, supervisor, Git with local bare origins, loop against a fake server) |
+| Tests | `pnpm test` (unit, supervisor, loop against a fake server with the fixture agent) |
 | All local checks | `pnpm check` |
 | Live provider smoke | `pnpm test:providers` (`GINKGO_LIVE_ONLY=claude` limits providers; costs tokens) |
-| Sync the contract | `node scripts/sync-contract.ts <path-or-url> <server-sha>` then `pnpm contract:types` (regenerates `src/client/generated/openapi.ts`; commit both) |
+| Sync the contract | `node scripts/sync-contract.ts <path-or-url> <server-sha>` then `pnpm contract:types` (regenerates `src/services/ginkgo-client/generated/openapi.ts`; commit both) |
 
 ## Layout
 
@@ -24,30 +24,34 @@ Dependencies point downward only; `scripts/check-imports.ts` enforces it.
 | Path | Owns | May import |
 | --- | --- | --- |
 | `src/cli/` | `start`, `path`, `apply`; signal wiring; package version | everything |
-| `src/usecases/` | Attempt lifecycle (lease, heartbeat, `complete`), STEP job (inputs, workdir, prompt, provider fallback, result decision, Git finishing), MERGE job loop, G1 integration branch, step branches and delivery check, pull loop, startup checks and cleanup | services, client, config, domain, lib |
-| `src/services/` | Supervisor (process groups, journal, reaping), Git (`git` runner, checkouts, repo operations), provider adapters and the fixture agent, workflow download and cache, prompt assembly, lease journal, input files, retention | client, config, domain, lib |
-| `src/client/` | Typed HTTP client and response decoders over the generated contract types (`generated/` is generated, exempt from the size cap and lint) | domain, lib |
+| `src/usecases/` | Attempt lifecycle (lease, heartbeat, `complete` or release), STEP job (inputs, run folder, prompt, provider fallback, result decision), pull loop (up to `max_agents` attempts, paused after a release until a health check passes), retention (with run statuses from the server), startup checks, health check and cleanup | services, ginkgo-client, config, domain, lib |
+| `src/services/` | Supervisor (process groups, journal, reaping), provider adapters and the fixture agent, workflow download and cache, prompt assembly, run folders, lease journal, input files, retention | ginkgo-client, config, domain, lib |
+| `src/services/ginkgo-client/` | The ginkgo-server client: typed HTTP client, response decoders and contract type aliases (`types.ts`) over the generated contract types (`generated/` is generated, exempt from the size cap and lint). A layer of its own in `check-imports` | domain, lib |
 | `src/config/` | `GINKGO_HOME` layout, `settings.yaml` decoding (mode 0600), restart-only keys | domain, lib |
 | `src/domain/` | Agent result protocol, plan graph validation, outcome decision, workflow index, file set and hash, failure types | lib |
 | `src/lib/` | Decoding, files, logging, retry, time | nothing |
 | `prompts/` | The locked prompt parts (A3); `{{placeholders}}` only here and only names in `KNOWN_PLACEHOLDERS` | |
-| `test/` | Git, loop, startup and apply tests; helpers (local origins, fake merge server, fake engine and HTTP server, temp home); golden prompts; the sample workflow | |
+| `test/` | Loop, startup, apply and attempt tests; helpers (fake engine and HTTP server, loop harness, temp home); golden prompts; the sample workflow | |
 
 Unit tests sit next to their module as `<module>.test.ts`; multi-layer tests live in `test/`.
 
 ## Rules
 
 - TypeScript strict, ESM, Node type stripping: no enums, namespaces or parameter properties; `import type`; relative imports end in `.ts` (rewritten to `.js` by `tsc`).
-- No `any`, no unchecked casts on external data: decode HTTP bodies, YAML, JSON files and agent output at the boundary (`src/lib/decode.ts`, `src/client/decode.ts`). Wrap errors with `{ cause }`.
+- No `any`, no unchecked casts on external data: decode HTTP bodies, YAML, JSON files and agent output at the boundary (`src/lib/decode.ts`, `src/services/ginkgo-client/decode.ts`). Wrap errors with `{ cause }`.
 - Never log or print the worker token or prompt contents. Provider processes get a scrubbed environment (no `GINKGO_*`, no database variables).
-- Git only through `src/services/git/git.ts`: argument arrays, hooks disabled, no prompts, time bounds. Agents never push; the integration branch is only pushed fast-forward; step branches are pushed with `--force-with-lease` at the value read.
-- Push guard (a mistake guard, not a security boundary): the provider environment sets, through `GIT_CONFIG_COUNT`, `remote.origin.pushurl=ginkgo-agents-must-not-push://disabled` and `push.default=nothing`, so an agent's accidental `git push` fails. Agents still run with the user's credentials. The worker's own Git calls never inherit the provider environment.
-- Only `ginkgo/` step branches are ever deleted on origin; step branches from the server are decoded against that namespace.
+- No Git in the worker (NG2): branches, commits, pushes and pull requests are the agent's work, as the workflow and the task instruct; outward actions need authority in the task or the user's answers (`prompts/boundaries.md`). The provider environment has no push guard.
 - Untrusted files the agent writes (`result.md`) are read as regular files only, never through a symlink, FIFO or device, and at most 4 MiB.
-- At startup every directory under `data/worktrees/` is a leftover (nothing runs yet): it is unregistered from its checkout and deleted, freeing its step branch. A read-only step's folder there holds one worktree per repository; each is unregistered.
-- A run is a set of repositories (API 2.0, MR1–MR8): a code-writing step changes exactly the repository its claim names; the integration branch intent covers the whole set; MERGE and delivery go repository by repository.
+- Up to `worker.max_agents` (1–2, default 2, reloadable) attempts at once, each of a different run (NG8); the server keeps a run to one step at a time (NG3) and answers 204 when the worker already runs its maximum. Heartbeat every 15 s; idle claim backoff 5 s → 15 s → 30 s.
+- The run folder `data/runs/<run_id>/` (NG5) is the agent's working directory for every step of the run on this worker; it is created at the run's first step here and survives restarts. A new folder while the claim already carries earlier work (`stages/`, `plan`, `deps/`, a question in the transcript or an earlier attempt) means the run moved from another worker (NG9: a run waiting for the user returns to the pool); the prompt says so and never promises files in the folder.
+- Retention (NG10), at start and daily: attempt directories after 14 days; a run folder only when `POST /run-statuses` reports its run finished more than 7 days ago, or, when the server does not report the run, after 30 days without changes. If the server cannot answer, every run folder is kept.
+- Shutdown (SIGINT/SIGTERM) stops the providers and releases each running attempt with reason "the worker is shutting down" (not counted); FAILED/HARNESS only when the release call fails. After a crash, the next start releases every leftover leased attempt the same way, with reason "the worker restarted after a crash" (G8, amended), without pausing claims.
+- A claim of a run that still has a local running attempt (the user released the run and it came straight back) supersedes it: the older provider is stopped and the attempt abandoned (`attempt.superseded`), and only then does the new one start, so two agents never share a run folder.
+- Agent outcomes (NG11): the agent's own `FAILED` is completed with cause `BLOCKED` (the server fails the run without a retry); `INVALID_OUTPUT` is only for broken output.
+- Locked prompts carry the outward-action log rule (`actions.log` in the run folder, NG12) and the output rule (files with SHA-256 checksums in the run folder, never pasted into `result.md`, NG14).
+- Release (NG4): `ReleaseRequired(reason)` when no configured provider can run (every provider `unavailable`: not installed, no login, quota exhausted) or the workflow, inputs or local files fail for a reason of this machine. The attempt is released, not completed; the pull loop then pauses claims until `checkHealth` passes (after 1, 5, 15 minutes, then every 15). Ordinary failures (the agent ran, invalid result, timeout) are still completed FAILED.
 - Every provider runs as its own process group, journaled before it executes (gate), stopped with SIGTERM → grace → SIGKILL to the group.
-- Failures that end an attempt are `AttemptFailure(cause, detail)`; a lost lease is `LeaseLost` (abandon, never complete).
-- Tests use a temporary `GINKGO_HOME`, real Git with local bare origins, `GIT_CONFIG_GLOBAL=/dev/null` and an explicit identity (`test/setup.ts`). Never touch the real `~/.ginkgo`.
+- Failures that end an attempt are `AttemptFailure(cause, detail)` with cause `PROVIDER`, `INVALID_OUTPUT`, `TIMEOUT`, `HARNESS` or `BLOCKED`; a lost lease is `LeaseLost` (abandon, never complete). A 409 on heartbeat, and `LEASE_LOST` or `ATTEMPT_CLOSED` on complete or release (for example after the user released the run), take the lost-lease path.
+- Tests use a temporary `GINKGO_HOME` (and, should one run Git, `GIT_CONFIG_GLOBAL=/dev/null` with an explicit identity, `test/setup.ts`). Never touch the real `~/.ginkgo`.
 - The fixture provider runs only with `GINKGO_FIXTURE_AGENTS=1`; its script is the task's ```` ```ginkgo-fixture ```` block (`src/services/fixture/script.ts`).
 - Files at most 512 lines; split by responsibility. Keep `pnpm check` green. Pin exact dependency versions.

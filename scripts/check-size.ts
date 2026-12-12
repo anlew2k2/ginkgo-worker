@@ -1,5 +1,5 @@
 // Fail when a handwritten TypeScript file (source, test or script) exceeds 512 physical lines.
-// Generated code (src/client/generated) is exempt.
+// Generated code (src/services/ginkgo-client/generated) is exempt.
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const LIMIT = 512;
 const ROOTS = ["src", "scripts", "test"];
-const EXEMPT = ["src/client/generated/"];
+const EXEMPT = ["src/services/ginkgo-client/generated/"];
 
 async function files(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true });

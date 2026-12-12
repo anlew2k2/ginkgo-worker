@@ -1,9 +1,7 @@
 // Validation of the graph a plan (or a replanning synthesis) returns (A2, workflows.md, protocol.md §6):
 // ids match the node pattern and are unique; they collide neither with existing steps of the stage nor with
-// reserved ids (`lock`, `<synthesis>-<n>` replans; `.resolve-<n>` cannot match the node pattern); depends_on
-// stays within the stage and never names a synthesis; no cycles; actions come from the version's catalogue;
-// at most max_plan_steps nodes; a code-writing node names exactly one repository of the run (or of the
-// workspaces this result creates), a node that does not write code names none (MR4).
+// reserved ids (`lock`, `<synthesis>-<n>` replans); depends_on stays within the stage and never names a synthesis;
+// no cycles; actions come from the version's catalogue; at most max_plan_steps nodes.
 import type { PlanNode } from "./result.ts";
 
 export interface GraphContext {
@@ -11,12 +9,10 @@ export interface GraphContext {
   declared: readonly string[];
   /** Local id of the stage's declared synthesis. */
   synthesisId: string;
-  /** Local ids of other steps that already exist in the stage (plan nodes, replans, resolves). */
+  /** Local ids of other steps that already exist in the stage (plan nodes, replans). */
   existing: readonly string[];
   catalogue: ReadonlySet<string>;
   maxNodes: number;
-  /** Repositories a code-writing node may name: the run's workspaces, plus those this result creates. */
-  repositories: ReadonlySet<string>;
 }
 
 function isSynthesisId(id: string, synthesisId: string): boolean {
@@ -48,24 +44,6 @@ function findCycle(nodes: readonly PlanNode[]): string[] | null {
   return null;
 }
 
-function listed(repositories: ReadonlySet<string>): string {
-  return [...repositories].map((r) => JSON.stringify(r)).join(", ");
-}
-
-/** MR4: `repository` is required exactly when the node writes code, and names a repository of the run. */
-function repositoryProblems(node: PlanNode, repositories: ReadonlySet<string>): string[] {
-  if (!node.writes_code)
-    return node.repository === undefined
-      ? []
-      : [`node ${node.id} names repository ${JSON.stringify(node.repository)} but does not write code; drop \`repository\``];
-  if (repositories.size === 0) return [`node ${node.id} writes code, but the run has no workspaces yet (a synthesis must return \`workspaces\` first)`];
-  if (node.repository === undefined)
-    return [`node ${node.id} writes code and must name the one repository it changes in \`repository\`, one of: ${listed(repositories)}`];
-  if (!repositories.has(node.repository))
-    return [`node ${node.id} names repository ${JSON.stringify(node.repository)}, which is not a repository of the run; use one of: ${listed(repositories)}`];
-  return [];
-}
-
 /** Problems with `nodes`, in a form an agent can act on; empty when the graph is valid. */
 export function graphProblems(nodes: readonly PlanNode[], ctx: GraphContext): string[] {
   const problems: string[] = [];
@@ -80,7 +58,6 @@ export function graphProblems(nodes: readonly PlanNode[], ctx: GraphContext): st
     else if (taken.has(node.id)) problems.push(`node id ${node.id} collides with an existing step of the stage`);
     for (const action of node.actions)
       if (!ctx.catalogue.has(action)) problems.push(`node ${node.id} uses action ${action}, which is not in this workflow version's catalogue`);
-    problems.push(...repositoryProblems(node, ctx.repositories));
   }
   const dependable = new Set([...ctx.declared, ...ctx.existing, ...seen].filter((id) => !isSynthesisId(id, ctx.synthesisId)));
   for (const node of nodes) {

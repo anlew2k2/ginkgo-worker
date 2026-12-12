@@ -1,1 +1,1 @@
-Review the full diff from the base commit to the integration head.
+Review every change this stage made, in the run folder and in any repository it touched.

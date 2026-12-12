@@ -1,7 +1,7 @@
 {
   "name": "ginkgo-worker",
   "version": "0.1.0",
-  "description": "Ginkgo v3 worker: pulls work from ginkgo-server, runs agent CLIs, validates results and does all Git.",
+  "description": "Ginkgo v3 worker: holds one run from ginkgo-server at a time, runs agent CLIs in the run folder and validates their results.",
   "type": "module",
   "license": "UNLICENSED",
   "bin": {
@@ -27,7 +27,7 @@
     "test": "vitest run",
     "test:providers": "GINKGO_LIVE_PROVIDERS=1 vitest run --config vitest.providers.config.ts",
     "contract:sync": "node scripts/sync-contract.ts",
-    "contract:types": "pnpm dlx --package=openapi-typescript@7.13.0 --package=typescript@5.9.3 openapi-typescript contracts/server-openapi.yaml -o src/client/generated/openapi.ts",
+    "contract:types": "pnpm dlx --package=openapi-typescript@7.13.0 --package=typescript@5.9.3 openapi-typescript contracts/server-openapi.yaml -o src/services/ginkgo-client/generated/openapi.ts",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run check:size && pnpm run check:imports && pnpm run test",
     "format": "prettier --write \"**/*.ts\"",
     "format:check": "prettier --check \"**/*.ts\""

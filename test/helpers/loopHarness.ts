@@ -8,7 +8,7 @@ import { parse } from "yaml";
 import { startCommand } from "../../src/cli/commands.ts";
 import { resolvePaths } from "../../src/config/paths.ts";
 import { decodeWorkflowIndex, workflowFileSet, workflowHash } from "../../src/domain/workflow.ts";
-import { silentLogger } from "../../src/lib/log.ts";
+import { silentLogger, type Logger } from "../../src/lib/log.ts";
 import { sleep } from "../../src/lib/time.ts";
 import type { Timings } from "../../src/usecases/context.ts";
 import type { FakeEngine, StageDef } from "./fakeEngine.ts";
@@ -36,6 +36,8 @@ export const TIMINGS: Timings = {
   heartbeatMs: 100,
   leaseMs: 5_000,
   idleBackoffMs: [20, 50, 100],
+  releaseRecheckMs: [50],
+  retentionEveryMs: 3_600_000,
   retryDelaysMs: [20, 50],
   stopGraceMs: 500,
   captureBytes: 256 * 1024,
@@ -54,15 +56,15 @@ export function fixtureTask(script: string): string {
 }
 
 /** Start the worker with the fixture provider; returns a stop function resolving to its exit code. */
-export function startWorker(home: TempHome): { stop: () => Promise<number> } {
+export function startWorker(home: TempHome, options: { timings?: Partial<Timings>; log?: Logger } = {}): { stop: () => Promise<number> } {
   const signals = new EventEmitter();
   const worker = startCommand({
     paths: resolvePaths({ GINKGO_HOME: home.dir }),
-    log: silentLogger,
+    log: options.log ?? silentLogger,
     out: () => undefined,
     env: { ...process.env, GINKGO_FIXTURE_AGENTS: "1" },
     workerVersion: "0.1.0-test",
-    timings: TIMINGS,
+    timings: { ...TIMINGS, ...options.timings },
     signals,
   });
   return {

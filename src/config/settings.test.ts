@@ -7,7 +7,7 @@ import { changedRestartKeys, decodeSettings, fingerprint, loadSettings } from ".
 
 const valid = {
   server: { url: "http://localhost:3000/" },
-  worker: { token: "gk_w_secret-token", name: "mac", workspaces: ["~/work"], concurrencies: 2, providers: ["claude", "codex"], mode: "personal" },
+  worker: { token: "gk_w_secret-token", name: "mac", workspaces: ["~/work"], providers: ["claude", "codex"], mode: "personal" },
 };
 
 let dir: string;
@@ -21,12 +21,13 @@ describe("settings", () => {
     const s = decodeSettings(valid);
     expect(s.server.url).toBe("http://localhost:3000");
     expect(s.worker.workspaces).toEqual([join(homedir(), "work")]);
-    expect(s.worker).toMatchObject({ concurrencies: 2, providers: ["claude", "codex"], mode: "personal" });
+    expect(s.worker).toMatchObject({ providers: ["claude", "codex"], mode: "personal" });
   });
 
-  it("defaults mode to share and concurrencies to 1", () => {
+  it("defaults mode to share, workspaces to none and max_agents to 2", () => {
     const s = decodeSettings({ ...valid, worker: { token: "gk_w_secret-token", name: "mac", providers: ["claude"] } });
-    expect(s.worker).toMatchObject({ mode: "share", concurrencies: 1, workspaces: [] });
+    expect(s.worker).toMatchObject({ mode: "share", workspaces: [], max_agents: 2 });
+    expect(decodeSettings({ ...valid, worker: { ...valid.worker, max_agents: 1 } }).worker.max_agents).toBe(1);
   });
 
   it.each([
@@ -34,7 +35,9 @@ describe("settings", () => {
     ["no providers", { ...valid, worker: { ...valid.worker, providers: [] } }, "at least one provider"],
     ["an unknown provider", { ...valid, worker: { ...valid.worker, providers: ["gpt"] } }, "worker.providers[0]"],
     ["a URL without scheme", { ...valid, server: { url: "localhost:3000" } }, "server.url"],
-    ["zero concurrencies", { ...valid, worker: { ...valid.worker, concurrencies: 0 } }, "worker.concurrencies"],
+    ["the removed concurrencies key", { ...valid, worker: { ...valid.worker, concurrencies: 1 } }, "use worker.max_agents"],
+    ["max_agents above 2 (NG8)", { ...valid, worker: { ...valid.worker, max_agents: 3 } }, "worker.max_agents"],
+    ["max_agents of 0", { ...valid, worker: { ...valid.worker, max_agents: 0 } }, "worker.max_agents"],
     ["a bad mode", { ...valid, worker: { ...valid.worker, mode: "team" } }, "worker.mode"],
   ])("rejects %s", (_name, value, message) => {
     expect(() => decodeSettings(value)).toThrow(message);
@@ -56,7 +59,7 @@ describe("settings", () => {
 
   it("names the restart-only keys that changed", () => {
     const a = decodeSettings(valid);
-    const b = decodeSettings({ ...valid, server: { url: "https://ginkgo.example" }, worker: { ...valid.worker, concurrencies: 4 } });
+    const b = decodeSettings({ ...valid, server: { url: "https://ginkgo.example" }, worker: { ...valid.worker, mode: "share" } });
     expect(changedRestartKeys(fingerprint(a), fingerprint(b))).toEqual(["server.url"]);
     const c = decodeSettings({ ...valid, worker: { ...valid.worker, token: "gk_w_other-token" } });
     expect(changedRestartKeys(fingerprint(a), fingerprint(c))).toEqual(["worker.token"]);
@@ -69,7 +72,8 @@ describe("settings", () => {
       settings: "/tmp/gk/settings.yaml",
       pid: "/tmp/gk/worker.pid",
       workflows: "/tmp/gk/data/workflows",
-      repos: "/tmp/gk/data/repos",
+      runs: "/tmp/gk/data/runs",
+      attempts: "/tmp/gk/data/attempts",
     });
     expect(resolvePaths({}).home).toBe(join(homedir(), ".ginkgo"));
   });

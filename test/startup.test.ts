@@ -1,6 +1,6 @@
 // `start` checks in order (W5), refusal paths, and the restart cleanup (G8, K26).
 import { spawn } from "node:child_process";
-import { mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startCommand, type CommandEnv } from "../src/cli/commands.ts";
@@ -10,8 +10,11 @@ import { sleep } from "../src/lib/time.ts";
 import { recordLease } from "../src/services/leases.ts";
 import { writeEntry } from "../src/services/supervisor/journal.ts";
 import { groupAlive, identityOf } from "../src/services/supervisor/processIdentity.ts";
-import { startupCleanup } from "../src/usecases/startup.ts";
-import type { Completion } from "../src/client/decode.ts";
+import { checkHealth, CRASH_REASON, startupCleanup } from "../src/usecases/startup.ts";
+import { ApiError } from "../src/services/ginkgo-client/api.ts";
+import { decodeSettings, type ProviderName } from "../src/config/settings.ts";
+import { createAdapter } from "../src/services/providers/registry.ts";
+import type { Completion } from "../src/services/ginkgo-client/decode.ts";
 import { DEFAULT_TIMINGS } from "../src/usecases/context.ts";
 import { tempHome, writeSettings, type TempHome } from "./helpers/home.ts";
 import { FakeServer } from "./helpers/fakeServer.ts";
@@ -58,7 +61,7 @@ describe("start checks", () => {
     await writeSettings(home, { url: "http://127.0.0.1:1", token: "gk_w_token-1", providers: ["fixture"] });
     expect(await startCommand(env())).toBe(1);
     expect(out.join()).toContain("/api/v1/meta failed");
-    for (const apiVersion of ["1.0", "3.0"]) {
+    for (const apiVersion of ["2.0", "4.0"]) {
       expect(await startCommand(env({ fetch: metaOf(apiVersion) }))).toBe(1);
       expect(out.at(-1)).toContain(`server API ${apiVersion} is not compatible`);
     }
@@ -83,52 +86,64 @@ describe("start checks", () => {
   });
 });
 
+const lease = (n: string) => ({
+  attempt_id: `0193f000-0000-7000-8000-00000000000${n}`,
+  run_id: `0193f000-0000-7000-8000-0000000000r${n}`,
+  step_id: "s.plan",
+  workflow_version: "v1.0.0",
+  claimed_at: "x",
+});
+
+const ack = (id: string) => ({
+  attempt_id: id,
+  status: "CANCELLED" as const,
+  step_status: "READY" as const,
+  run_status: "RUNNING" as const,
+  question_number: null,
+});
+
 describe("restart cleanup", () => {
-  it("stops journaled provider groups, fails leased STEP attempts with HARNESS, leaves MERGE leases, prunes old data", async () => {
+  it("stops journaled provider groups and releases leftover attempts; FAILED/HARNESS only when the release fails", async () => {
     const paths = resolvePaths({ GINKGO_HOME: home.dir });
     const leftover = spawn("/bin/sh", ["-c", "sleep 1000"], { detached: true, stdio: "ignore" });
     leftover.unref();
     await sleep(100);
     const identity = await identityOf(leftover.pid ?? 0);
     if (!identity) throw new Error("no identity");
-    await writeEntry(paths.journal, { key: "0193f000-0000-7000-8000-00000000000a", label: "claude", group: identity, started_at: new Date().toISOString() });
-    await recordLease(paths.leases, {
-      attempt_id: "0193f000-0000-7000-8000-00000000000a",
-      kind: "STEP",
-      step_id: "s.plan",
-      workflow_version: "v1.0.0",
-      claimed_at: "x",
-    });
-    await recordLease(paths.leases, {
-      attempt_id: "0193f000-0000-7000-8000-00000000000b",
-      kind: "MERGE",
-      step_id: null,
-      workflow_version: "v1.0.0",
-      claimed_at: "x",
-    });
-    const old = join(paths.attempts, "old-attempt");
-    const fresh = join(paths.attempts, "fresh-attempt");
-    await mkdir(old, { recursive: true });
-    await mkdir(fresh, { recursive: true });
-    const longAgo = new Date(Date.now() - 15 * 24 * 3600 * 1000);
-    await utimes(old, longAgo, longAgo);
-
+    await writeEntry(paths.journal, { key: lease("a").attempt_id, label: "claude", group: identity, started_at: new Date().toISOString() });
+    // a: released; c: the release is refused → FAILED/HARNESS; d: the lease is gone → dropped.
+    for (const n of ["a", "c", "d"]) await recordLease(paths.leases, lease(n));
+    // An API 2.0 MERGE lease does not decode any more: it is dropped without any call.
+    await mkdir(paths.leases, { recursive: true });
+    await writeFile(
+      join(paths.leases, "0193f000-0000-7000-8000-00000000000b.json"),
+      JSON.stringify({ attempt_id: "0193f000-0000-7000-8000-00000000000b", kind: "MERGE", step_id: null, workflow_version: "v1.0.0", claimed_at: "x" }),
+    );
+    const releases: { id: string; reason: string }[] = [];
     const completes: { id: string; body: Completion }[] = [];
     const api = {
+      release: async (id: string, body: { reason: string }) => {
+        releases.push({ id, reason: body.reason });
+        if (id === lease("c").attempt_id) throw new ApiError(400, "INVALID_REQUEST", "refused");
+        if (id === lease("d").attempt_id) throw new ApiError(409, "LEASE_LOST", "gone");
+        return ack(id);
+      },
       complete: async (id: string, body: Completion) => {
         completes.push({ id, body });
-        return { attempt_id: id, status: "FAILED" as const, step_status: "READY" as const, run_status: "RUNNING" as const, question_number: null };
+        return ack(id);
       },
     };
-    await startupCleanup(paths, api, silentLogger, { ...DEFAULT_TIMINGS, stopGraceMs: 300 });
+    await startupCleanup(paths, api, silentLogger, { ...DEFAULT_TIMINGS, stopGraceMs: 300, retryDelaysMs: [] });
 
     expect(groupAlive(identity.pgid)).toBe(false);
+    expect(releases.map((r) => r.id).toSorted()).toEqual(["a", "c", "d"].map((n) => lease(n).attempt_id));
+    expect(releases.every((r) => r.reason === CRASH_REASON)).toBe(true);
     expect(completes).toEqual([
       {
-        id: "0193f000-0000-7000-8000-00000000000a",
+        id: lease("c").attempt_id,
         body: {
           outcome: "FAILED",
-          failure: { cause: "HARNESS", detail: "the worker restarted while the attempt ran" },
+          failure: { cause: "HARNESS", detail: expect.stringContaining(CRASH_REASON) },
           workflow_version: "v1.0.0",
           result_md: "",
         },
@@ -136,7 +151,23 @@ describe("restart cleanup", () => {
     ]);
     expect(await readdir(paths.leases)).toEqual([]);
     expect(await readdir(paths.journal)).toEqual([]);
-    expect(await readdir(paths.attempts)).toEqual(["fresh-attempt"]);
-    expect((await stat(fresh)).isDirectory()).toBe(true);
+  });
+});
+
+describe("health check after a release (NG4)", () => {
+  it("passes once a provider is usable and the data folder takes a write, and refreshes the providers", async () => {
+    const paths = resolvePaths({ GINKGO_HOME: home.dir });
+    const settings = decodeSettings({ server: { url: "http://x" }, worker: { token: "gk_w_token-1", name: "w", providers: ["fixture"] } });
+    const deps = (providerEnv: Record<string, string | undefined>) => ({
+      paths,
+      log: silentLogger,
+      workerVersion: "test",
+      makeAdapter: (name: ProviderName) => createAdapter(name, providerEnv),
+    });
+    const current = { settings, providers: [] };
+    await expect(checkHealth(current, deps({}))).rejects.toThrow("no provider in worker.providers is usable");
+    const healthy = await checkHealth(current, deps({ GINKGO_FIXTURE_AGENTS: "1" }));
+    expect(healthy.providers.map((p) => p.name)).toEqual(["fixture"]);
+    expect(await readdir(paths.data)).toEqual([]);
   });
 });

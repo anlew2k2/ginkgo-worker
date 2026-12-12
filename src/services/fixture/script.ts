@@ -3,26 +3,28 @@
 //     "<step_id>":              # one entry per attempt; the last entry repeats
 //       - outcome: DONE          # DONE | NO_OP | NEEDS_HUMAN | FAILED
 //         result_md: "text"      # optional Markdown body
-//         nodes: [...]           # plan / replan; code-writing nodes carry `repository`
+//         nodes: [...]           # plan / replan
 //         stage_result: PASS
-//         workspaces: [{repository, base_branch, integration_branch}, ...]   # base_commit resolved by the worker
-//         commit: {message, files: {"path": "content"}}              # code-writing steps
-//         fail: PROVIDER         # exit non-zero without a result
+//         files: {"path": "content"}   # written into the working directory (the run folder)
+//         requires: ["path"]     # files that must already be in the run folder; FAILED when one is missing
+//         fail: PROVIDER         # exit non-zero without a result; UNAVAILABLE plays a provider that cannot run
 //         json: "raw text"       # replaces the JSON block (invalid-output tests)
 //         sleep_ms: 1000         # wait before acting (timeout and cancel tests)
-// Without an entry: plan → DONE with no nodes; task → DONE; synthesis → DONE + PASS; resolve → merge the
-// conflicted branch taking "theirs".
+// Without an entry: plan → DONE with no nodes; task → DONE; synthesis → DONE + PASS.
 import { parse } from "yaml";
 import { asArray, asInt, asOneOf, asRecord, asString, isRecord } from "../../lib/decode.ts";
+
+/** Exit code of the fixture agent for `fail: UNAVAILABLE` (EX_UNAVAILABLE). */
+export const FIXTURE_UNAVAILABLE_EXIT = 69;
 
 export interface FixtureEntry {
   outcome: "DONE" | "NO_OP" | "NEEDS_HUMAN" | "FAILED";
   result_md?: string;
   nodes?: unknown[];
   stage_result?: "PASS" | "NO_OP";
-  workspaces?: Record<string, unknown>[];
-  commit?: { message: string; files: Record<string, string> };
-  fail?: "PROVIDER";
+  files?: Record<string, string>;
+  requires?: string[];
+  fail?: "PROVIDER" | "UNAVAILABLE";
   json?: string;
   sleep_ms?: number;
 }
@@ -41,14 +43,13 @@ function decodeEntry(value: unknown, path: string): FixtureEntry {
   if (r.result_md !== undefined) entry.result_md = asString(r.result_md, `${path}.result_md`);
   if (r.nodes !== undefined) entry.nodes = asArray(r.nodes, `${path}.nodes`);
   if (r.stage_result !== undefined) entry.stage_result = asOneOf(r.stage_result, `${path}.stage_result`, ["PASS", "NO_OP"] as const);
-  if (r.workspaces !== undefined) entry.workspaces = asArray(r.workspaces, `${path}.workspaces`).map((w, i) => asRecord(w, `${path}.workspaces[${i}]`));
-  if (r.commit !== undefined) {
-    const c = asRecord(r.commit, `${path}.commit`);
+  if (r.files !== undefined) {
     const files: Record<string, string> = {};
-    for (const [file, content] of Object.entries(asRecord(c.files, `${path}.commit.files`))) files[file] = asString(content, `${path}.commit.files.${file}`);
-    entry.commit = { message: c.message === undefined ? "Fixture change" : asString(c.message, `${path}.commit.message`), files };
+    for (const [file, content] of Object.entries(asRecord(r.files, `${path}.files`))) files[file] = asString(content, `${path}.files.${file}`);
+    entry.files = files;
   }
-  if (r.fail !== undefined) entry.fail = asOneOf(r.fail, `${path}.fail`, ["PROVIDER"] as const);
+  if (r.requires !== undefined) entry.requires = asArray(r.requires, `${path}.requires`).map((f, i) => asString(f, `${path}.requires[${i}]`, { min: 1 }));
+  if (r.fail !== undefined) entry.fail = asOneOf(r.fail, `${path}.fail`, ["PROVIDER", "UNAVAILABLE"] as const);
   if (r.json !== undefined) entry.json = asString(r.json, `${path}.json`);
   if (r.sleep_ms !== undefined) entry.sleep_ms = asInt(r.sleep_ms, `${path}.sleep_ms`, { min: 0 });
   return entry;

@@ -1,6 +1,6 @@
 # ginkgo-worker
 
-The worker of Ginkgo v3, a personal agentic software factory. It runs on your machine, pulls steps of task runs from `ginkgo-server`, runs your agent CLIs (Claude Code, Codex, Antigravity, Cursor) in fresh sessions, checks their results, and does all Git: step branches, the integration branch and merges.
+The worker of Ginkgo v3, a personal agentic software factory. It runs on your machine, takes task runs from `ginkgo-server`, runs their steps (up to two agents at once, one step at a time per run) with your agent CLIs (Claude Code, Codex, Antigravity, Cursor) in fresh sessions, checks their results and reports them. Ginkgo itself does no Git (API 3.0): when a task needs repositories, the agent clones, branches, commits, pushes or opens pull requests as the workflow and the task instruct.
 
 ## Use
 
@@ -18,20 +18,26 @@ server:
 worker:
   token: gk_w_...          # issued by the admin
   name: my-laptop
-  workspaces: [~/workspace] # where to find existing checkouts
-  concurrencies: 2
+  workspaces: [~/workspace] # folders the agent may read (it never writes there)
+  max_agents: 2              # agents at once, each on another run: 1 or 2 (default 2)
   providers: [claude, codex] # in fallback order
   mode: share                # personal | share
 ```
 
-`server.url` and `worker.token` need a restart; the other keys reload with `apply`. Engine merge commits use your Git identity (`user.name`, `user.email`).
+`server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`.
 
-## How a step runs
+## How a run goes
 
-1. `POST /claims` returns a step (or a MERGE job) with a 5-minute lease, renewed by a heartbeat every 60 s.
+1. `POST /claims` returns one step with a 5-minute lease, renewed by a heartbeat every 15 s. The worker claims while it has a free agent slot (`max_agents`); the server keeps each run to one step at a time and holds the run for this worker while it works on it. A run that waits for your answer goes back to the pool and may continue on another worker. Idle claims back off up to 30 s.
 2. The workflow version is downloaded from the published workflows site, checked against the run's hash and cached.
 3. Inputs are written to `data/attempts/<attempt>/inputs/`, the prompt to `prompt.md` (locked parts from `prompts/`, the step instruction, numbered actions).
-4. The agent runs in its working directory, writes `result.md` and ends it with a JSON decision block. A run can span several repositories (API 2.0): a code-writing step works in a worktree of its one repository on `ginkgo/<run>/<step>`; other steps get a folder with one read-only worktree per repository of the run.
-5. The worker validates the decision and the plan graph, pushes the step branch or creates the integration branch in every repository of the run, verifies each delivered branch at the end, and sends one `complete`.
+4. The agent runs in the run folder `data/runs/<run>/`, which keeps what earlier steps of the run left there on this worker (also across worker restarts). It may read the configured workspaces but writes only in the run folder and its attempt directory; to change a repository it clones it or adds a worktree inside the run folder. It keeps produced output as files there (paths and SHA-256 checksums go into `result.md`), records every outward action in `actions.log` before and after acting, writes `result.md` and ends it with a JSON decision block.
+5. The worker validates the decision and the plan graph and sends one `complete`. An agent's own `FAILED` is sent as `BLOCKED`: the run fails without a retry, with the agent's report.
+
+When the worker cannot do the run (no configured provider can run: not installed, not logged in, quota exhausted; or the workflow, inputs or local disk fail for a reason of this machine), it releases the run (`POST /attempts/{id}/release`) instead of failing the attempt, pauses claims and checks its providers again after 1, 5 and 15 minutes, then every 15 minutes. Another worker that takes the run over starts with an empty run folder and continues from the stored stage results.
+
+Stopping the worker (SIGINT/SIGTERM) releases its running attempts, and a start after a crash releases the attempts the crashed worker left, so neither costs a step an attempt.
+
+Local data, cleaned at start and then daily: attempt directories 14 days after their last change; a run folder 7 days after its run finished (asked from the server with `POST /run-statuses`), or, for a run the server does not report, 30 days after its last change.
 
 See `AGENTS.md` for development commands and layout.

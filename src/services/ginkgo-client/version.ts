@@ -1,6 +1,6 @@
 // The API version of the contract this worker was built against (contracts/server-openapi.yaml `info.version`).
 // The worker runs only against a server of the same major version and warns on a different minor (C4).
-export const CONTRACT_API_VERSION = "2.0";
+export const CONTRACT_API_VERSION = "3.0";
 
 export type Compatibility = { ok: true; warning: string | null } | { ok: false; reason: string };
 

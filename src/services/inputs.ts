@@ -1,5 +1,5 @@
 // The attempt directory layout and input files (workflows.md §Ghép prompt): inputs/<name> for each input of
-// the claim, plus inputs/stage.md from the workflow.
+// the claim, plus inputs/stage.md from the workflow. The agent works in the run folder (runFolder.ts), not here.
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isSafeRelativePath } from "../domain/workflow.ts";
@@ -8,8 +8,6 @@ export interface AttemptDirs {
   root: string;
   inputs: string;
   scratch: string;
-  /** Working directory of steps without a workspace. */
-  work: string;
   prompt: string;
   result: string;
 }
@@ -20,7 +18,6 @@ export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDir
     root,
     inputs: join(root, "inputs"),
     scratch: join(root, "scratch"),
-    work: join(root, "work"),
     prompt: join(root, "prompt.md"),
     result: join(root, "result.md"),
   };

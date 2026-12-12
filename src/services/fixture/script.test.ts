@@ -15,13 +15,16 @@ describe("fixture script", () => {
   it("counts earlier attempts from attempts.md", () => {
     expect(attemptSeq("# Earlier attempts\n\n_None._\n")).toBe(1);
     expect(attemptSeq("# Earlier attempts\n\n- Attempt 1 — FAILED (INVALID_OUTPUT): x\n- Attempt 2 — NEEDS_HUMAN: -\n")).toBe(3);
+    expect(attemptSeq("# Earlier attempts\n\n- Attempt 1 — CANCELLED (released by worker): no provider\n")).toBe(2);
   });
 
-  it("reads workspaces as a list of repositories", () => {
+  it("reads run-folder files, required files and the UNAVAILABLE failure", () => {
     const script = parseFixtureScript(
-      "```ginkgo-fixture\nsteps:\n  intake.synthesis:\n    - workspaces:\n        - {repository: /o/api.git, base_branch: main, integration_branch: f}\n        - {repository: /o/web.git, base_branch: main, integration_branch: f}\n```\n",
+      "```ginkgo-fixture\nsteps:\n  build.a:\n    - files: {notes/a.md: hello}\n  build.b:\n    - requires: [notes/a.md]\n    - fail: UNAVAILABLE\n```\n",
     );
-    expect(entryFor(script, "intake.synthesis", 1)?.workspaces?.map((w) => w.repository)).toEqual(["/o/api.git", "/o/web.git"]);
+    expect(entryFor(script, "build.a", 1)?.files).toEqual({ "notes/a.md": "hello" });
+    expect(entryFor(script, "build.b", 1)?.requires).toEqual(["notes/a.md"]);
+    expect(entryFor(script, "build.b", 2)?.fail).toBe("UNAVAILABLE");
   });
 
   it("treats a task without a block as having no script", () => {

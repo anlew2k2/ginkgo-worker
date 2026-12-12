@@ -1,4 +1,4 @@
-// Every test runs Git with an isolated configuration and an explicit identity.
+// Should a test run Git, it gets an isolated configuration and an explicit identity.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 process.env.GIT_AUTHOR_NAME = "Ginkgo Test";

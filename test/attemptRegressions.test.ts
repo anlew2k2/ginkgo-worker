@@ -1,14 +1,17 @@
-// Review regressions for the attempt lifecycle (items 3, 5, 10).
+// Review regressions for the attempt lifecycle (items 3, 5, 10) and the API 3.0 release and lease-lost paths (NG4).
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ApiError, TransportError } from "../src/client/api.ts";
-import type { Heartbeat as HeartbeatBody } from "../src/client/decode.ts";
-import { AttemptFailure, CancelRequested, LeaseLost } from "../src/domain/failure.ts";
+import { ApiError, TransportError } from "../src/services/ginkgo-client/api.ts";
+import type { Heartbeat as HeartbeatBody } from "../src/services/ginkgo-client/decode.ts";
+import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
-import { completionForError, ShutdownRequested, startHeartbeat } from "../src/usecases/attempt.ts";
+import { sendRelease, settlementForError, SHUTDOWN_REASON, ShutdownRequested, startHeartbeat } from "../src/usecases/attempt.ts";
+import type { Completion } from "../src/services/ginkgo-client/decode.ts";
+import type { WorkerContext } from "../src/usecases/context.ts";
+import { sleep } from "../src/lib/time.ts";
 import { DEFAULT_TIMINGS } from "../src/usecases/context.ts";
 import { readResult } from "../src/usecases/stepJob.ts";
 
@@ -33,48 +36,41 @@ function aborted(reason: unknown): AbortSignal {
   return c.signal;
 }
 
-function heartbeatWith(reply: () => Promise<HeartbeatBody>) {
+/** A heartbeat every 10 ms answering with `reply`; resolves once it stopped the attempt or after 500 ms. */
+async function beatWith(reply: () => Promise<HeartbeatBody>): Promise<unknown> {
   const controller = new AbortController();
   const hb = startHeartbeat(
-    { api: { heartbeat: reply }, timings: { ...DEFAULT_TIMINGS, heartbeatMs: 3_600_000, retryDelaysMs: [5, 5] }, log: silentLogger },
+    { api: { heartbeat: reply }, timings: { ...DEFAULT_TIMINGS, heartbeatMs: 10, leaseMs: 60_000 }, log: silentLogger },
     "a1",
     controller,
   );
-  return { hb, controller };
+  for (let waited = 0; !controller.signal.aborted && waited < 500; waited += 10) await sleep(10);
+  hb.stop();
+  return controller.signal.aborted ? controller.signal.reason : null;
 }
 
-describe("heartbeat before a push (review 3)", () => {
-  it("throws when the lease cannot be confirmed (transient errors exhausted)", async () => {
-    let calls = 0;
-    const { hb } = heartbeatWith(async () => {
-      calls++;
-      throw new TransportError("network down");
-    });
-    await expect(hb.now()).rejects.toBeInstanceOf(AttemptFailure);
-    expect(calls).toBe(3);
-    hb.stop();
+describe("heartbeat", () => {
+  it("abandons on LEASE_LOST, on ATTEMPT_CLOSED and on any other 409 (for example after the user released the run)", async () => {
+    for (const error of [
+      new ApiError(409, "LEASE_LOST", "gone"),
+      new ApiError(409, "ATTEMPT_CLOSED", "closed"),
+      new ApiError(409, "UNKNOWN", "run released"),
+    ]) {
+      expect(
+        await beatWith(async () => {
+          throw error;
+        }),
+      ).toBeInstanceOf(LeaseLost);
+    }
   });
 
-  it("throws LeaseLost on 409 LEASE_LOST and CancelRequested on cancel_requested", async () => {
-    const lost = heartbeatWith(async () => {
-      throw new ApiError(409, "LEASE_LOST", "gone");
-    });
-    await expect(lost.hb.now()).rejects.toBeInstanceOf(LeaseLost);
-    expect(lost.controller.signal.reason).toBeInstanceOf(LeaseLost);
-    lost.hb.stop();
-    const cancel = heartbeatWith(async () => ({ lease_expires_at: "x", cancel_requested: true }));
-    await expect(cancel.hb.now()).rejects.toBeInstanceOf(CancelRequested);
-    cancel.hb.stop();
-  });
-
-  it("resolves after a confirmed heartbeat, retrying a transient failure", async () => {
-    let calls = 0;
-    const { hb } = heartbeatWith(async () => {
-      if (++calls === 1) throw new TransportError("blip");
-      return { lease_expires_at: "x", cancel_requested: false };
-    });
-    await expect(hb.now()).resolves.toBeUndefined();
-    hb.stop();
+  it("stops with CancelRequested on cancel_requested and keeps going through transient failures", async () => {
+    expect(await beatWith(async () => ({ lease_expires_at: "x", cancel_requested: true }))).toBeInstanceOf(CancelRequested);
+    expect(
+      await beatWith(async () => {
+        throw new TransportError("blip");
+      }),
+    ).toBeNull();
   });
 });
 
@@ -107,18 +103,71 @@ describe("reading result.md (review 5)", () => {
 });
 
 describe("stop requests win over the errors they cause (review 10)", () => {
-  const gitFailure = new AttemptFailure("GIT", "fetch interrupted");
+  const harness = new AttemptFailure("HARNESS", "input download interrupted");
 
-  it("reports CANCELLED, not FAILED/GIT, when a cancel interrupted a Git retry", () => {
-    expect(completionForError(gitFailure, aborted(new CancelRequested()))).toEqual({ outcome: "CANCELLED", result_md: "" });
+  it("reports CANCELLED, not FAILED, when a cancel interrupted the job", () => {
+    expect(settlementForError(harness, aborted(new CancelRequested()))).toEqual({ kind: "complete", result: { outcome: "CANCELLED", result_md: "" } });
   });
 
-  it("reports HARNESS on shutdown and abandons on a lost lease", () => {
-    expect(completionForError(gitFailure, aborted(new ShutdownRequested()))).toMatchObject({ outcome: "FAILED", failure: { cause: "HARNESS" } });
-    expect(completionForError(gitFailure, aborted(new LeaseLost()))).toBeNull();
+  it("releases on shutdown (no attempt lost) and abandons on a lost lease, even instead of a release", () => {
+    expect(settlementForError(harness, aborted(new ShutdownRequested()))).toEqual({ kind: "release", reason: SHUTDOWN_REASON });
+    expect(settlementForError(harness, aborted(new LeaseLost()))).toEqual({ kind: "abandon" });
+    expect(settlementForError(new ReleaseRequired("no provider"), aborted(new LeaseLost()))).toEqual({ kind: "abandon" });
+    expect(settlementForError(new ApiError(409, "ATTEMPT_CLOSED", "closed"), new AbortController().signal)).toEqual({ kind: "abandon" });
   });
 
-  it("keeps the failure when nothing asked to stop", () => {
-    expect(completionForError(gitFailure, new AbortController().signal)).toMatchObject({ outcome: "FAILED", failure: { cause: "GIT" } });
+  it("keeps the failure when nothing asked to stop, and releases when the worker cannot do the run", () => {
+    expect(settlementForError(harness, new AbortController().signal)).toMatchObject({
+      kind: "complete",
+      result: { outcome: "FAILED", failure: { cause: "HARNESS" } },
+    });
+    expect(settlementForError(new ReleaseRequired("no configured provider can run"), new AbortController().signal)).toEqual({
+      kind: "release",
+      reason: "no configured provider can run",
+    });
+  });
+
+  it("bounds the release reason to 2000 characters", () => {
+    expect(new ReleaseRequired("x".repeat(5_000)).reason).toHaveLength(2_000);
+  });
+});
+
+function ctxWith(release: () => Promise<unknown>) {
+  const completes: Completion[] = [];
+  const ctx = {
+    api: {
+      release,
+      complete: async (_id: string, body: Completion) => {
+        completes.push(body);
+        return {};
+      },
+    },
+    timings: { ...DEFAULT_TIMINGS, retryDelaysMs: [1] },
+    log: silentLogger,
+  } as unknown as WorkerContext;
+  return { ctx, completes };
+}
+
+describe("sending a release", () => {
+  const target = { attemptId: "a1", runId: "r1", workflowVersion: "v1.0.0" };
+  it("falls back to FAILED/HARNESS only when the release call itself fails", async () => {
+    for (const error of [new ApiError(400, "INVALID_REQUEST", "bad reason"), new TransportError("down")]) {
+      const { ctx, completes } = ctxWith(async () => {
+        throw error;
+      });
+      expect(await sendRelease(ctx, target, SHUTDOWN_REASON)).toBe("completed");
+      expect(completes).toMatchObject([{ outcome: "FAILED", failure: { cause: "HARNESS", detail: expect.stringContaining(SHUTDOWN_REASON) } }]);
+    }
+  });
+
+  it("is released when the server accepts it, and abandoned on a lost lease", async () => {
+    const ok = ctxWith(async () => ({}));
+    expect(await sendRelease(ok.ctx, target, SHUTDOWN_REASON)).toBe("released");
+    expect(ok.completes).toEqual([]);
+    const lost = ctxWith(async () => {
+      throw new ApiError(409, "LEASE_LOST", "gone");
+    });
+    expect(await sendRelease(lost.ctx, target, SHUTDOWN_REASON)).toBe("abandoned");
+    expect(lost.completes).toEqual([]);
   });
 });
