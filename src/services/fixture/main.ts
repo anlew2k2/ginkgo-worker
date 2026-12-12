@@ -59,6 +59,7 @@ function decision(info: StepInfo, entry: FixtureEntry): Record<string, unknown> 
   const out: Record<string, unknown> = { outcome: entry.outcome };
   if (entry.nodes !== undefined) out.nodes = entry.nodes;
   if (entry.stage_result !== undefined) out.stage_result = entry.stage_result;
+  if (entry.finish_run !== undefined) out.finish_run = entry.finish_run;
   else if (info.type === "synthesis" && entry.outcome === "DONE" && entry.nodes === undefined) out.stage_result = "PASS";
   return out;
 }

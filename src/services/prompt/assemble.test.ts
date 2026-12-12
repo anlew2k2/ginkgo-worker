@@ -63,6 +63,14 @@ describe("prompt assembly", () => {
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "synthesis-last.md"));
   });
 
+  it("offers a synthesis to end the run early for the user (finish_run)", async () => {
+    const text = await assemblePrompt(context({ stepType: "synthesis", stepId: "define.synthesis", stageId: "define", instruction: "Close define." }));
+    expect(text).toContain('`{"outcome": "DONE", "stage_result": "NO_OP", "finish_run": true}`');
+    expect(text).toContain("later stages will not run, so `result.md` is what the user receives");
+    expect(text).toContain("the outcome first, then the reasoning, then the recommended next step");
+    expect(await assemblePrompt(context({}))).not.toContain("finish_run");
+  });
+
   it("synthesis of another stage", async () => {
     const text = await assemblePrompt(context({ stepType: "synthesis", stepId: "intake.synthesis", stageId: "intake", instruction: "Close intake." }));
     expect(text).toContain("Later stages read your `result.md` as `stages/intake.md`.");

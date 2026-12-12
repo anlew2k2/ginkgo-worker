@@ -13,7 +13,10 @@ export interface DecideContext {
 }
 
 export type Decided =
-  { outcome: "DONE"; nodes?: PlanNode[]; stage_result?: "PASS" | "NO_OP" } | { outcome: "NO_OP" } | { outcome: "NEEDS_HUMAN" } | { outcome: "FAILED" };
+  | { outcome: "DONE"; nodes?: PlanNode[]; stage_result?: "PASS" | "NO_OP"; finish_run?: true }
+  | { outcome: "NO_OP" }
+  | { outcome: "NEEDS_HUMAN" }
+  | { outcome: "FAILED" };
 
 function reject(problem: string): never {
   throw new InvalidResult(problem);
@@ -27,9 +30,12 @@ function checkNodes(nodes: PlanNode[], ctx: DecideContext): void {
 function decideSynthesis(decision: AgentDecision, ctx: DecideContext): Decided {
   const nodes = decision.nodes ?? [];
   if (decision.outcome !== "DONE") {
-    if (nodes.length > 0 || decision.stage_result) reject(`outcome ${decision.outcome} must not carry nodes or stage_result`);
+    if (nodes.length > 0 || decision.stage_result || decision.finish_run)
+      reject(`outcome ${decision.outcome} must not carry nodes, stage_result or finish_run`);
     return { outcome: decision.outcome };
   }
+  if (decision.finish_run && decision.stage_result === undefined)
+    reject('finish_run ends the run and needs a stage_result: return `"stage_result": "NO_OP"` (or PASS) with it, not nodes');
   if (nodes.length > 0 === (decision.stage_result !== undefined))
     reject("a synthesis DONE returns exactly one of: a non-empty `nodes` (replan) or `stage_result`");
   if (nodes.length > 0) {
@@ -37,12 +43,17 @@ function decideSynthesis(decision: AgentDecision, ctx: DecideContext): Decided {
     checkNodes(nodes, ctx);
     return { outcome: "DONE", nodes };
   }
-  return { outcome: "DONE", ...(decision.stage_result ? { stage_result: decision.stage_result } : {}) };
+  return {
+    outcome: "DONE",
+    ...(decision.stage_result ? { stage_result: decision.stage_result } : {}),
+    ...(decision.finish_run ? { finish_run: true as const } : {}),
+  };
 }
 
 export function decide(decision: AgentDecision, ctx: DecideContext): Decided {
   if (ctx.type === "synthesis") return decideSynthesis(decision, ctx);
   if (decision.stage_result !== undefined) reject(`a ${ctx.type} step must not return stage_result`);
+  if (decision.finish_run) reject(`a ${ctx.type} step must not return finish_run; only a synthesis can end the run`);
   const nodes = decision.nodes ?? [];
   if (ctx.type !== "plan") {
     if (nodes.length > 0) reject(`a ${ctx.type} step must not return nodes`);

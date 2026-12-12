@@ -145,6 +145,31 @@ ${BUILD}
     expect(await promptOf(second?.attempt)).not.toContain("moved here from another worker");
   });
 
+  it("ends the run early when a synthesis returns finish_run; later stages never run", async () => {
+    engine = new FakeEngine(
+      STAGES,
+      task('steps:\n  intake.synthesis:\n    - {stage_result: NO_OP, finish_run: true, result_md: "# Not needed\\n\\nThe feature already exists."}'),
+      await sampleWorkflow(),
+    );
+    await runUntilFinished();
+
+    expect(engine.status).toBe("DONE");
+    expect(engine.completions.map((c) => c.step)).toEqual(["intake.plan", "intake.synthesis"]);
+    expect(engine.completions.at(-1)?.body).toMatchObject({ outcome: "DONE", stage_result: "NO_OP", finish_run: true });
+    expect(engine.steps.some((s) => s.stage === "build")).toBe(false);
+    expect(engine.rejected).toEqual([]);
+  });
+
+  it("rejects finish_run on a step that is not a synthesis as INVALID_OUTPUT", async () => {
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - {finish_run: true}\n    - outcome: DONE"), await sampleWorkflow());
+    await runUntilFinished();
+
+    expect(engine.status).toBe("DONE");
+    const first = engine.completions[0]?.body;
+    expect(first?.failure).toMatchObject({ cause: "INVALID_OUTPUT", detail: expect.stringContaining("only a synthesis can end the run") });
+    expect(engine.completions.some((c) => c.body.finish_run !== undefined)).toBe(false);
+  });
+
   it("sends the agent's own FAILED as BLOCKED with its report, and the run fails without a retry (NG11)", async () => {
     engine = new FakeEngine(
       STAGES,

@@ -24,7 +24,11 @@ export type ClaimInput = S["ClaimInput"];
 /** One STEP attempt; API 3.0 has no other kind of work. */
 export type Claim = S["Claim"];
 export type Node = S["Node"];
-export type Completion = S["Completion"];
+/**
+ * The contract's Completion. openapi-typescript marks a property with a `default` as required, but in a request body
+ * a defaulted property may be left out: the worker omits `finish_run` unless it is true.
+ */
+export type Completion = Omit<S["Completion"], "finish_run"> & Partial<Pick<S["Completion"], "finish_run">>;
 export type CompletionAck = S["CompletionAck"];
 /** NG4: the worker cannot do the run and returns it to the pool. */
 export type ReleaseRequest = operations["releaseAttempt"]["requestBody"]["content"]["application/json"];

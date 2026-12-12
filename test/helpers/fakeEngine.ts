@@ -42,7 +42,7 @@ interface OpenAttempt {
 
 type StepFields = Pick<EngineStep, "type" | "source" | "instruction_step_id" | "depends_on" | "actions" | "content">;
 
-const COMPLETION_KEYS = ["outcome", "failure", "nodes", "stage_result", "usage", "workflow_version", "result_md"];
+const COMPLETION_KEYS = ["outcome", "failure", "nodes", "stage_result", "finish_run", "usage", "workflow_version", "result_md"];
 const NODE_KEYS = ["id", "content", "depends_on", "actions"];
 
 function invalidRequest(message: string): ApiError {
@@ -272,7 +272,9 @@ export class FakeEngine {
     for (const node of body.nodes ?? []) this.addNode(step, node);
     if (step.type === "synthesis" && (body.stage_result || body.outcome === "NO_OP")) {
       this.stageResults.set(step.stage, body.result_md);
-      if (this.stageIndex + 1 < this.stages.length) this.openStage(this.stageIndex + 1);
+      // finish_run: the run ends here; later stages never open.
+      if (body.finish_run === true) this.status = "DONE";
+      else if (this.stageIndex + 1 < this.stages.length) this.openStage(this.stageIndex + 1);
       else this.status = "DONE";
     }
   }

@@ -5,6 +5,7 @@
 //         result_md: "text"      # optional Markdown body
 //         nodes: [...]           # plan / replan
 //         stage_result: PASS
+//         finish_run: true       # synthesis: end the run early
 //         files: {"path": "content"}   # written into the working directory (the run folder)
 //         requires: ["path"]     # files that must already be in the run folder; FAILED when one is missing
 //         fail: PROVIDER         # exit non-zero without a result; UNAVAILABLE plays a provider that cannot run
@@ -12,7 +13,7 @@
 //         sleep_ms: 1000         # wait before acting (timeout and cancel tests)
 // Without an entry: plan → DONE with no nodes; task → DONE; synthesis → DONE + PASS.
 import { parse } from "yaml";
-import { asArray, asInt, asOneOf, asRecord, asString, isRecord } from "../../lib/decode.ts";
+import { asArray, asBool, asInt, asOneOf, asRecord, asString, isRecord } from "../../lib/decode.ts";
 
 /** Exit code of the fixture agent for `fail: UNAVAILABLE` (EX_UNAVAILABLE). */
 export const FIXTURE_UNAVAILABLE_EXIT = 69;
@@ -22,6 +23,7 @@ export interface FixtureEntry {
   result_md?: string;
   nodes?: unknown[];
   stage_result?: "PASS" | "NO_OP";
+  finish_run?: boolean;
   files?: Record<string, string>;
   requires?: string[];
   fail?: "PROVIDER" | "UNAVAILABLE";
@@ -43,6 +45,7 @@ function decodeEntry(value: unknown, path: string): FixtureEntry {
   if (r.result_md !== undefined) entry.result_md = asString(r.result_md, `${path}.result_md`);
   if (r.nodes !== undefined) entry.nodes = asArray(r.nodes, `${path}.nodes`);
   if (r.stage_result !== undefined) entry.stage_result = asOneOf(r.stage_result, `${path}.stage_result`, ["PASS", "NO_OP"] as const);
+  if (r.finish_run !== undefined) entry.finish_run = asBool(r.finish_run, `${path}.finish_run`);
   if (r.files !== undefined) {
     const files: Record<string, string> = {};
     for (const [file, content] of Object.entries(asRecord(r.files, `${path}.files`))) files[file] = asString(content, `${path}.files.${file}`);

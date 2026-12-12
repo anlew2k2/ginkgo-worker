@@ -1,7 +1,7 @@
 // The agent output protocol (A2, prompts/output.md): the agent writes result.md and ends it with one fenced
 // ```json block holding the structured decision. This module splits and decodes it; graph.ts and decide.ts
 // check it against the step.
-import { asArray, asOneOf, asRecord, asString, DecodeError, isRecord, onlyKeys } from "../lib/decode.ts";
+import { asArray, asBool, asOneOf, asRecord, asString, DecodeError, isRecord, onlyKeys } from "../lib/decode.ts";
 
 export const AGENT_OUTCOMES = ["DONE", "NO_OP", "NEEDS_HUMAN", "FAILED"] as const;
 export type AgentOutcome = (typeof AGENT_OUTCOMES)[number];
@@ -17,6 +17,8 @@ export interface AgentDecision {
   outcome: AgentOutcome;
   nodes?: PlanNode[];
   stage_result?: "PASS" | "NO_OP";
+  /** A synthesis ends the whole run early (with DONE and a stage_result); later stages do not run. */
+  finish_run?: true;
 }
 
 export interface ParsedResult {
@@ -41,7 +43,7 @@ const TRAILING_JSON = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\s*$/;
 /** Opening `json` fences at the start of a line (a fence inside a JSON string is never at a line start). */
 const JSON_FENCE = /(?:^|\n)(```json[ \t]*\r?\n)/g;
 const NODE_KEYS = ["id", "content", "depends_on", "actions"] as const;
-const DECISION_KEYS = ["outcome", "nodes", "stage_result"] as const;
+const DECISION_KEYS = ["outcome", "nodes", "stage_result", "finish_run"] as const;
 export const NODE_ID = /^[a-z][a-z0-9-]{0,47}$/;
 const ACTION_ID = /^[a-z][a-z0-9-]{0,47}$/;
 const LOCAL_REF = /^[a-z][a-z0-9.-]{0,127}$/;
@@ -68,6 +70,7 @@ export function decodeDecision(value: unknown): AgentDecision {
   if (r.nodes !== undefined && r.nodes !== null) decision.nodes = asArray(r.nodes, "result.nodes").map((n, i) => decodeNode(n, `result.nodes[${i}]`));
   if (r.stage_result !== undefined && r.stage_result !== null)
     decision.stage_result = asOneOf(r.stage_result, "result.stage_result", ["PASS", "NO_OP"] as const);
+  if (r.finish_run !== undefined && r.finish_run !== null && asBool(r.finish_run, "result.finish_run")) decision.finish_run = true;
   return decision;
 }
 

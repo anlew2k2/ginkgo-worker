@@ -82,6 +82,7 @@ function finalize(claim: Claim, prepared: PreparedStep, parsed: ParsedResult, us
   const nodes = toNodes(decided);
   if (nodes) result.nodes = nodes;
   if (decided.outcome === "DONE" && decided.stage_result) result.stage_result = decided.stage_result;
+  if (decided.outcome === "DONE" && decided.finish_run) result.finish_run = true;
   return result;
 }
 

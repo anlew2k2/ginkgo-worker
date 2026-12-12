@@ -65,4 +65,17 @@ describe("decide", () => {
     expect(decide({ outcome: "DONE", nodes: [node("fix")] }, ctx("synthesis"))).toEqual({ outcome: "DONE", nodes: [node("fix")] });
     expect(() => decide({ outcome: "DONE", nodes: [node("fix")] }, ctx("synthesis", { replansLeft: 0 }))).toThrow("no replans are left");
   });
+
+  it("lets only a synthesis DONE with a stage_result end the run (finish_run)", () => {
+    expect(decide({ outcome: "DONE", stage_result: "NO_OP", finish_run: true }, ctx("synthesis"))).toEqual({
+      outcome: "DONE",
+      stage_result: "NO_OP",
+      finish_run: true,
+    });
+    expect(decide({ outcome: "DONE", stage_result: "PASS", finish_run: true }, ctx("synthesis"))).toMatchObject({ finish_run: true });
+    expect(() => decide({ outcome: "DONE", nodes: [node("a")], finish_run: true }, ctx("synthesis"))).toThrow("needs a stage_result");
+    expect(() => decide({ outcome: "NO_OP", finish_run: true }, ctx("synthesis"))).toThrow("must not carry nodes, stage_result or finish_run");
+    expect(() => decide({ outcome: "DONE", finish_run: true }, ctx("plan"))).toThrow("only a synthesis can end the run");
+    expect(() => decide({ outcome: "DONE", finish_run: true }, ctx("task"))).toThrow("only a synthesis can end the run");
+  });
 });

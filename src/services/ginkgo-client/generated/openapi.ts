@@ -608,6 +608,9 @@ export interface components {
          *     - Synthesis DONE: either `nodes` (replan: nodes with source REPLAN plus a new synthesis) or `stage_result`
          *       (closes the stage; the next stage's declared steps are created; the last stage closing makes the run DONE).
          *       Outcome NO_OP on a synthesis closes the stage with NO_OP.
+         *     - `finish_run: true` on a synthesis DONE with `stage_result` closes the stage and ends the run DONE at once: no
+         *       later stage opens (for example when the task turns out not to be needed). Rejected with 400 anywhere else.
+         *       On the last stage it changes nothing.
          *     - NEEDS_HUMAN opens one question whose body is `result_md`.
          *     - CANCELLED puts the step back to READY without counting it (CANCELLED in a CANCELLING run).
          */
@@ -620,6 +623,11 @@ export interface components {
             nodes?: components["schemas"]["Node"][];
             /** @enum {string} */
             stage_result?: "PASS" | "NO_OP";
+            /**
+             * @description Only on a synthesis with outcome DONE and `stage_result`; ends the run DONE after this stage.
+             * @default false
+             */
+            finish_run: boolean;
             usage?: components["schemas"]["Usage"];
             workflow_version: components["schemas"]["WorkflowVersion"];
             /** @description May be empty for FAILED and CANCELLED */
@@ -694,6 +702,8 @@ export interface components {
             steps: components["schemas"]["Step"][];
         };
         RunDetail: components["schemas"]["Run"] & {
+            /** @description The stage whose synthesis ended the run early with `finish_run`; null otherwise. */
+            finished_early_at_stage: string | null;
             /** @description Stages created so far, in order */
             stages: components["schemas"]["Stage"][];
             attempts: components["schemas"]["Attempt"][];
