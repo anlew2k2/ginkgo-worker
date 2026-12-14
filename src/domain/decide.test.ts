@@ -26,6 +26,7 @@ describe("graphProblems", () => {
     ["the synthesis id itself", [node("synthesis")], "reserved for the stage synthesis"],
     ["dependency on a synthesis", [node("a", { depends_on: ["synthesis-1"] })], "depends on the synthesis"],
     ["unknown dependency", [node("a", { depends_on: ["ghost"] })], "unknown step ghost"],
+    ["stage-prefixed dependency", [node("a", { depends_on: ["check.acceptance"] })], "without the stage prefix"],
     ["self dependency", [node("a", { depends_on: ["a"] })], "depends on itself"],
     ["cycle", [node("a", { depends_on: ["b"] }), node("b", { depends_on: ["c"] }), node("c", { depends_on: ["a"] })], "cycle: a -> b -> c -> a"],
     ["unknown action", [node("a", { actions: ["deploy"] })], "not in this workflow version's catalogue"],

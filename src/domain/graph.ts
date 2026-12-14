@@ -64,7 +64,10 @@ export function graphProblems(nodes: readonly PlanNode[], ctx: GraphContext): st
     for (const dep of node.depends_on) {
       if (isSynthesisId(dep, ctx.synthesisId)) problems.push(`node ${node.id} depends on the synthesis ${dep}`);
       else if (dep === node.id) problems.push(`node ${node.id} depends on itself`);
-      else if (!dependable.has(dep)) problems.push(`node ${node.id} depends on unknown step ${dep}`);
+      else if (!dependable.has(dep)) {
+        const hint = dep.includes(".") ? " (use local step ids without the stage prefix)" : "";
+        problems.push(`node ${node.id} depends on unknown step ${dep}${hint}`);
+      }
     }
   }
   const cycle = findCycle(nodes);
