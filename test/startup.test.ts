@@ -1,8 +1,9 @@
 // `start` checks in order (W5), refusal paths, and the restart cleanup (G8, K26).
 import { spawn } from "node:child_process";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { startCommand, type CommandEnv } from "../src/cli/commands.ts";
 import { resolvePaths } from "../src/config/paths.ts";
 import { silentLogger } from "../src/lib/log.ts";
@@ -45,6 +46,39 @@ function env(extra: Partial<CommandEnv> = {}): CommandEnv {
 }
 
 describe("start checks", () => {
+  it("creates settings.yaml from the template when missing (mode 0600) and tells the user to update it", async () => {
+    expect(await startCommand(env())).toBe(1);
+    expect(out.join()).toContain("created");
+    expect(out.join()).toContain("worker.token");
+    expect((await stat(home.settings)).mode & 0o777).toBe(0o600);
+    expect(parse(await readFile(home.settings, "utf8"))).toMatchObject({
+      server: { url: "http://localhost:3000" },
+      worker: { token: "", name: "my-worker", workspaces: [], max_agents: 2, providers: ["claude", "codex"], mode: "share" },
+    });
+  });
+
+  it("fills missing fields in an existing settings.yaml without overriding existing values", async () => {
+    await writeFile(
+      home.settings,
+      "server:\n  url: http://127.0.0.1:4321\nworker:\n  token: gk_w_token-1\n  name: custom-worker\n  providers:\n    - fixture\n",
+      { mode: 0o600 },
+    );
+    await chmod(home.settings, 0o600);
+    expect(await startCommand(env({ env: { PATH: process.env.PATH } }))).toBe(1);
+    expect(out.join()).toContain("no provider in worker.providers is usable");
+    expect(parse(await readFile(home.settings, "utf8"))).toEqual({
+      server: { url: "http://127.0.0.1:4321" },
+      worker: {
+        token: "gk_w_token-1",
+        name: "custom-worker",
+        workspaces: [],
+        max_agents: 2,
+        providers: ["fixture"],
+        mode: "share",
+      },
+    });
+  });
+
   it("refuses a settings file with the wrong mode", async () => {
     await writeSettings(home, { url: "http://127.0.0.1:1", token: "gk_w_token-1", providers: ["fixture"] }, 0o644);
     expect(await startCommand(env())).toBe(1);

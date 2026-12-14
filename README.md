@@ -24,7 +24,7 @@ worker:
   mode: share                # personal | share
 ```
 
-`server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`.
+`server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
 
 ## How a run goes
 

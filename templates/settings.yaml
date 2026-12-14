@@ -1,0 +1,13 @@
+# Ginkgo v3 worker settings (mode 0600, holds worker.token).
+# server.url and worker.token require a restart; other keys reload with `ginkgo-worker apply`.
+server:
+  url: http://localhost:3000 # ginkgo-server base URL
+worker:
+  token: "" # issued by the admin (e.g. gk_w_...)
+  name: my-worker # display name for this worker
+  workspaces: [] # folders the agent may read, e.g. [~/workspace] (it never writes there)
+  max_agents: 2 # agents at once, each on another run: 1 or 2 (default 2)
+  providers: # in fallback order: claude, codex, antigravity, cursor
+    - claude
+    - codex
+  mode: share # personal | share (default share)

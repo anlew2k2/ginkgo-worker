@@ -8,6 +8,7 @@ import { WorkerApi } from "../services/ginkgo-client/api.ts";
 import { compareApiVersion } from "../services/ginkgo-client/version.ts";
 import type { Paths } from "../config/paths.ts";
 import { changedRestartKeys, fingerprint, loadSettings, type Fingerprint, type ProviderName, type Settings } from "../config/settings.ts";
+import { syncSettingsFromTemplate } from "../config/settingsTemplate.ts";
 import { asRecord, asString, errnoCode } from "../lib/decode.ts";
 import { readIfExists, writeAtomic } from "../lib/files.ts";
 import type { Logger } from "../lib/log.ts";
@@ -48,10 +49,22 @@ async function usableProviders(settings: Settings, deps: StartupDeps): Promise<P
   return report.usable.map((p) => p.adapter);
 }
 
-/** W5: settings valid → at least one usable provider → GET /meta compatible. */
+/** W5: sync missing settings from template → settings valid → at least one usable provider → GET /meta compatible. */
 export async function startupChecks(deps: StartupDeps): Promise<Started> {
-  const settings = await loadSettings(deps.paths.settings).catch((error: unknown) => {
+  const synced = await syncSettingsFromTemplate(deps.paths.settings).catch((error: unknown) => {
     throw new StartupError(error instanceof Error ? error.message : String(error), { cause: error });
+  });
+  if (synced.created) {
+    deps.log.info("settings.created", { path: deps.paths.settings, added_keys: synced.addedKeys });
+  } else if (synced.addedKeys.length > 0) {
+    deps.log.info("settings.filled_missing", { path: deps.paths.settings, added_keys: synced.addedKeys });
+  }
+  const settings = await loadSettings(deps.paths.settings).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (synced.created) {
+      throw new StartupError(`created ${deps.paths.settings} from template; update it before starting (${message})`, { cause: error });
+    }
+    throw new StartupError(message, { cause: error });
   });
   const providers = await usableProviders(settings, deps);
   const api = new WorkerApi({

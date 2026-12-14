@@ -27,10 +27,11 @@ Dependencies point downward only; `scripts/check-imports.ts` enforces it.
 | `src/usecases/` | Attempt lifecycle (lease, heartbeat, `complete` or release), STEP job (inputs, run folder, prompt, provider fallback, result decision), pull loop (up to `max_agents` attempts, paused after a release until a health check passes), retention (with run statuses from the server), startup checks, health check and cleanup | services, ginkgo-client, config, domain, lib |
 | `src/services/` | Supervisor (process groups, journal, reaping), provider adapters and the fixture agent, workflow download and cache, prompt assembly, run folders, lease journal, input files, retention | ginkgo-client, config, domain, lib |
 | `src/services/ginkgo-client/` | The ginkgo-server client: typed HTTP client, response decoders and contract type aliases (`types.ts`) over the generated contract types (`generated/` is generated, exempt from the size cap and lint). A layer of its own in `check-imports` | domain, lib |
-| `src/config/` | `GINKGO_HOME` layout, `settings.yaml` decoding (mode 0600), restart-only keys | domain, lib |
+| `src/config/` | `GINKGO_HOME` layout, `settings.yaml` decoding (mode 0600), template sync, restart-only keys | domain, lib |
 | `src/domain/` | Agent result protocol, plan graph validation, outcome decision, workflow index, file set and hash, failure types | lib |
 | `src/lib/` | Decoding, files, logging, retry, time | nothing |
 | `prompts/` | The locked prompt parts (A3); `{{placeholders}}` only here and only names in `KNOWN_PLACEHOLDERS` | |
+| `templates/` | Packaged configuration templates (`settings.yaml`) used to initialize and backfill `GINKGO_HOME` | |
 | `test/` | Loop, startup, apply and attempt tests; helpers (fake engine and HTTP server, loop harness, temp home); golden prompts; the sample workflow | |
 
 Unit tests sit next to their module as `<module>.test.ts`; multi-layer tests live in `test/`.

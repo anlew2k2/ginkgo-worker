@@ -65,9 +65,15 @@ export function decodeSettings(value: unknown): Settings {
   };
 }
 
-function yamlPosition(error: unknown): string {
+export function yamlPosition(error: unknown): string {
   const pos = error instanceof YAMLError ? error.linePos?.[0] : undefined;
   return pos ? ` (line ${pos.line}, column ${pos.col})` : "";
+}
+
+export function assertSettingsMode(path: string, mode: number): void {
+  if (mode !== 0o600) {
+    throw new SettingsError(`${path} must have mode 0600 (it holds the worker token), but has ${mode.toString(8).padStart(4, "0")}; run: chmod 600 ${path}`);
+  }
 }
 
 /** Read and validate settings.yaml; refuses a file whose mode is not 0600. Never includes the token in errors. */
@@ -78,8 +84,7 @@ export async function loadSettings(path: string): Promise<Settings> {
   } catch (error) {
     throw new SettingsError(`cannot read ${path}`, { cause: error });
   }
-  if (mode !== 0o600)
-    throw new SettingsError(`${path} must have mode 0600 (it holds the worker token), but has ${mode.toString(8).padStart(4, "0")}; run: chmod 600 ${path}`);
+  assertSettingsMode(path, mode);
   let value: unknown;
   const text = await readFile(path, "utf8").catch((error: unknown) => {
     throw new SettingsError(`cannot read ${path}`, { cause: error });
