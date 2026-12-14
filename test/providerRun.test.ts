@@ -1,5 +1,5 @@
 // Provider fallback (K17), release when no provider can run (NG4) and the step timeout (O5) through the real supervisor.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { resolvePaths } from "../src/config/paths.ts";
 import { AttemptFailure, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
 import type { Capture } from "../src/services/supervisor/supervisor.ts";
+import { createCursorAdapter } from "../src/services/providers/cursor.ts";
 import type { ProviderAdapter } from "../src/services/providers/types.ts";
 import { DEFAULT_TIMINGS, type WorkerContext } from "../src/usecases/context.ts";
 import { runProviders } from "../src/usecases/providerRun.ts";
@@ -81,6 +82,29 @@ describe("provider run", () => {
     );
     expect(some instanceof AttemptFailure && some.failureCause).toBe("PROVIDER");
     await expect(run([])).rejects.toBeInstanceOf(ReleaseRequired);
+  });
+
+  it("E-2: releases the run, not fails it, when cursor-agent cannot resolve its API host after a sleep (F9, D3)", async () => {
+    const fake = join(dir, "cursor-agent");
+    await writeFile(fake, '#!/bin/sh\necho "Error: [unavailable] getaddrinfo ENOTFOUND api2.cursor.sh" >&2\nexit 1\n');
+    await chmod(fake, 0o755);
+    const error = await run([createCursorAdapter({ PATH: process.env.PATH ?? "/bin" }, fake)]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ReleaseRequired);
+    expect(error instanceof ReleaseRequired && error.reason).toContain("cursor (unavailable)");
+  });
+
+  it("still fails PROVIDER when cursor-agent reports a workspace DNS error", async () => {
+    const fake = join(dir, "cursor-agent");
+    await writeFile(fake, '#!/bin/sh\necho "go test: getaddrinfo ENOTFOUND postgres" >&2\nexit 1\n');
+    await chmod(fake, 0o755);
+    const error = await run([createCursorAdapter({ PATH: process.env.PATH ?? "/bin" }, fake)]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error instanceof AttemptFailure && error.failureCause).toBe("PROVIDER");
   });
 
   it("fails TIMEOUT when the step timeout elapses, without trying another provider", async () => {

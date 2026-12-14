@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import type { Capture } from "../supervisor/supervisor.ts";
+import { failure, isUnavailableText } from "./common.ts";
+
+// The stderr cursor-agent printed when the host woke from sleep before DNS was back (campaign v2.5.0, L1a run 1).
+const REAL_DNS_FAILURE = "Error: [unavailable] getaddrinfo ENOTFOUND api2.cursor.sh";
+
+const capture = (stderr: string): Capture => ({
+  exitCode: 1,
+  signal: null,
+  stdout: "",
+  stderr,
+  stdoutTruncated: false,
+  stderrTruncated: false,
+  stopped: null,
+  groupExit: "CONFIRMED",
+  spawnError: null,
+  durationMs: 1,
+});
+
+describe("isUnavailableText: the provider cannot be reached (F9, D3)", () => {
+  it.each([
+    REAL_DNS_FAILURE,
+    "getaddrinfo ENOTFOUND api2.cursor.sh",
+    "Error: getaddrinfo ENOTFOUND api.cursor.sh",
+    "getaddrinfo EAI_AGAIN api5.cursor.sh",
+    "[unavailable] connection reset",
+    "exited with 1\n\nError: [unavailable] network error",
+  ])("is unavailable: %s", (text) => {
+    expect(isUnavailableText(text)).toBe(true);
+  });
+
+  it.each([
+    "getaddrinfo ENOTFOUND localhost",
+    "Error: getaddrinfo ENOTFOUND postgres",
+    "npm ERR! getaddrinfo ENOTFOUND registry.npmjs.org",
+    "getaddrinfo ENOTFOUND api.cursor.sh.example.com",
+    "getaddrinfo ENOTFOUND api2.cursor.sh-mirror.internal",
+    "dial tcp: lookup db on 127.0.0.11:53: no such host",
+    "connect ECONNREFUSED 127.0.0.1:5432",
+    "the request to api2.cursor.sh timed out",
+    "test output: status [unavailable] expected",
+    "API Error: 500 overloaded",
+  ])("stays an ordinary error: %s", (text) => {
+    expect(isUnavailableText(text)).toBe(false);
+  });
+});
+
+describe("failure()", () => {
+  it("classifies the real DNS failure of the provider API as unavailable", () => {
+    expect(failure("exited with 1", capture(REAL_DNS_FAILURE), null)).toMatchObject({ kind: "unavailable" });
+  });
+
+  it("keeps a workspace network error an ordinary error", () => {
+    expect(failure("exited with 1", capture("FAIL ./internal/x: getaddrinfo ENOTFOUND postgres"), null)).toMatchObject({ kind: "error" });
+  });
+});

@@ -79,12 +79,24 @@ const UNAVAILABLE =
   /usage limit|hit your [\w -]*limit|limit reached|limit · resets|quota|credit balance|out of credits|not logged in|please (run )?\/?log ?in|log in again|invalid api key|authentication (failed|required|error)|unauthenticated|unauthorized|\b401\b/i;
 
 /**
+ * The provider's own API cannot be reached from this machine (F9, spec v2.6.0 D3): its `[unavailable]` error tag, or
+ * a DNS failure for the provider's API host. Anchored to the tag and the host so that a network error of the code or
+ * tests the agent ran in the workspace (localhost, a database, a registry) stays an ordinary error.
+ */
+const PROVIDER_UNREACHABLE = [/^\s*(?:error:\s*)?\[unavailable\]/im, /getaddrinfo (?:ENOTFOUND|EAI_AGAIN) api\d*\.cursor\.sh(?![\w.-])/i];
+
+/** Whether provider text says it cannot run a session here now (see UNAVAILABLE and PROVIDER_UNREACHABLE). */
+export function isUnavailableText(text: string): boolean {
+  return UNAVAILABLE.test(text) || PROVIDER_UNREACHABLE.some((pattern) => pattern.test(text));
+}
+
+/**
  * A failed session with a short detail (the reason and the end of stderr). It is "unavailable" when the CLI could
- * not be started at all or its messages say it cannot run here (see UNAVAILABLE), otherwise an ordinary "error".
+ * not be started at all or its messages say it cannot run here (see isUnavailableText), otherwise an ordinary "error".
  */
 export function failure(reason: string, capture: Capture, usage: UsageReport | null, extra = ""): ProviderOutcome {
   const stderr = capture.stderr.trim().slice(-600);
   const detail = [reason, extra, stderr ? `stderr: ${stderr}` : ""].filter(Boolean).join("; ").slice(0, 2_000);
-  const unavailable = capture.spawnError !== null || UNAVAILABLE.test(`${reason}\n${extra}\n${capture.stderr.slice(-4_000)}`);
+  const unavailable = capture.spawnError !== null || isUnavailableText(`${reason}\n${extra}\n${capture.stderr.slice(-4_000)}`);
   return { kind: unavailable ? "unavailable" : "error", detail, usage };
 }
