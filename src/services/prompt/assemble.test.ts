@@ -115,6 +115,15 @@ describe("prompt assembly", () => {
     expect(text).toContain("Ginkgo does not retry it: the run ends FAILED with your report");
   });
 
+  it("keeps a NEEDS_HUMAN result to the clean question, with evidence in a run-folder file (F1, D2)", async () => {
+    const text = await assemblePrompt(context({}));
+    expect(text).toContain("When the outcome is `DONE`, `NO_OP` or `FAILED`: start with the outcome");
+    expect(text).toContain("When the outcome is `NEEDS_HUMAN`: everything before the JSON block is the question the user reads, and nothing else.");
+    expect(text).toContain('Do not include run folder or attempt directory paths, checksums, command logs, or sections such as "What I did" or "Evidence".');
+    expect(text).toContain("Write that evidence to a file in the run folder instead");
+    expect(text).toContain("except in a `NEEDS_HUMAN` question, give each file's path and SHA-256 checksum");
+  });
+
   it("never fills placeholders in workflow text", async () => {
     const text = await assemblePrompt(context({ instruction: "Keep {{step_id}} literally.", actions: [{ id: "a", content: "And {{nope}}." }] }));
     expect(text).toContain("Keep {{step_id}} literally.");

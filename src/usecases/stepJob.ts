@@ -5,6 +5,7 @@ import { rm } from "node:fs/promises";
 import type { Claim, ClaimStep, Node, Usage } from "../services/ginkgo-client/decode.ts";
 import { decide, type Decided } from "../domain/decide.ts";
 import { AttemptFailure } from "../domain/failure.ts";
+import { hitlLeakSignals } from "../domain/hitlLeak.ts";
 import { InvalidResult, parseResultMarkdown, type ParsedResult } from "../domain/result.ts";
 import { actionCatalogue } from "../domain/workflow.ts";
 import { readRegularFileBounded } from "../lib/files.ts";
@@ -86,6 +87,17 @@ function finalize(claim: Claim, prepared: PreparedStep, parsed: ParsedResult, us
   return result;
 }
 
+/**
+ * F1 pilot (spec v2.6.0 D2): log, never reject, a NEEDS_HUMAN question that carries internal scaffolding. Turning it
+ * into INVALID_OUTPUT would burn the step's attempts; only the signal names are logged, never the content.
+ */
+function reportHitlLeak(ctx: WorkerContext, claim: Claim, result: JobResult, paths: { runFolder: string; attemptDir: string }): void {
+  if (result.outcome !== "NEEDS_HUMAN") return;
+  const signals = hitlLeakSignals(result.result_md, paths);
+  if (signals.length === 0) return;
+  ctx.log.warn("f1_leak_detected", { attempt_id: claim.attempt_id, stage_id: claim.step.stage_id, step_id: claim.step.step_id, signals });
+}
+
 export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: AttemptHandle): Promise<JobResult> {
   const step = claim.step;
   const dirs = attemptDirs(ctx.paths.attempts, claim.attempt_id);
@@ -119,7 +131,9 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       deadline,
       signal: handle.signal,
     });
-    return finalize(claim, prepared, await readResult(dirs), run.usage);
+    const result = finalize(claim, prepared, await readResult(dirs), run.usage);
+    reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });
+    return result;
   } finally {
     await touchRunFolder(runFolder.path).catch((error: unknown) => ctx.log.warn("run_folder.touch_failed", { attempt_id: claim.attempt_id, error }));
     // Scratch holds build output and tool caches an agent redirected there (it can reach gigabytes); nothing reads it later.

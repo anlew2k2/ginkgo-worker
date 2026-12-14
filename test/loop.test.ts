@@ -132,6 +132,32 @@ ${BUILD}
     expect(await readdir(runFolder())).toEqual(["half.md", "rest.md"]);
   });
 
+  it("logs f1_leak_detected for a NEEDS_HUMAN question with internal scaffolding, without rejecting it (D2)", async () => {
+    engine = new FakeEngine(
+      STAGES,
+      task(`steps:
+  build.plan:
+    - nodes: [{id: write, content: "Write the notes."}]
+  build.write:
+    - outcome: NEEDS_HUMAN
+      result_md: "## What I did\\n\\nRead the code.\\n\\n## Evidence\\n\\n- report.md SHA-256 0000\\n\\n## Questions\\n\\n1. A or B?\\n"
+    - files: {"notes.md": "done\\n"}`),
+      await sampleWorkflow(),
+    );
+    engine.autoAnswer = true;
+    const lines: string[] = [];
+    const worker = startWorker(home, { log: createLogger("info", (line) => lines.push(line)) });
+    await until(() => engine.status !== "RUNNING", 60_000);
+    expect(await worker.stop()).toBe(0);
+
+    expect(engine.status).toBe("DONE");
+    expect(engine.completions.filter((c) => c.step === "build.write").map((c) => c.body.outcome)).toEqual(["NEEDS_HUMAN", "DONE"]);
+    const leaks = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.event === "f1_leak_detected");
+    expect(leaks).toHaveLength(1);
+    expect(leaks[0]).toMatchObject({ level: "warn", step_id: "build.write", signals: ["sha256", "what_i_did", "evidence_heading"] });
+    expect(JSON.stringify(leaks[0])).not.toContain("Read the code");
+  });
+
   it("tells the agent when the run moved here from another worker (new folder, earlier stage results)", async () => {
     engine = new FakeEngine(STAGES, task("steps: {}"), await sampleWorkflow(), { intake: "# Intake\n\nDone on another worker.\n" });
     await runUntilFinished();
