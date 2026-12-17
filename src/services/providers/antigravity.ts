@@ -28,10 +28,11 @@ export function createAntigravityAdapter(env: Record<string, string | undefined>
     parse(capture: Capture) {
       const envelope = captureEnvelope(capture);
       const usage = antigravityUsage(envelope);
+      const errorText = [envelope?.error, envelope?.message].find((v): v is string => typeof v === "string")?.slice(0, 300) ?? "";
       const abnormal = abnormalExit(capture);
-      if (abnormal) return failure(abnormal, capture, usage);
+      if (abnormal) return failure(abnormal, capture, usage, errorText);
       if (envelope !== null && envelope.status !== undefined && envelope.status !== "SUCCESS")
-        return failure(`status ${typeof envelope.status === "string" ? envelope.status : JSON.stringify(envelope.status)}`, capture, usage);
+        return failure(`status ${typeof envelope.status === "string" ? envelope.status : JSON.stringify(envelope.status)}`, capture, usage, errorText);
       return { kind: "ok", usage, sessionId: sessionToken(envelope?.conversation_id) };
     },
   };

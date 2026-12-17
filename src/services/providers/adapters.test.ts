@@ -118,6 +118,22 @@ describe("provider adapters", () => {
     expect(claude.parse(capture({ exitCode: 1, stdout: JSON.stringify({ is_error: true, result: "You've hit your weekly limit" }) }))).toMatchObject({
       kind: "unavailable",
     });
+    expect(
+      createCursorAdapter(env).parse(
+        capture({
+          exitCode: 1,
+          stderr: "Error: Increase limits for faster responses: You're out of usage. Switch to Auto, or ask your admin to increase your limit to continue.",
+        }),
+      ),
+    ).toMatchObject({ kind: "unavailable" });
+    expect(
+      createAntigravityAdapter(env).parse(
+        capture({
+          exitCode: 1,
+          stdout: JSON.stringify({ status: "ERROR", error: "Five Hour Limit Remaining 0% · usage limit reached" }),
+        }),
+      ),
+    ).toMatchObject({ kind: "unavailable" });
   });
 
   it("cursor and antigravity classify envelopes", () => {

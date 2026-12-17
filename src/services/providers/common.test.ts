@@ -4,6 +4,8 @@ import { failure, isUnavailableText } from "./common.ts";
 
 // The stderr cursor-agent printed when the host woke from sleep before DNS was back (campaign v2.5.0, L1a run 1).
 const REAL_DNS_FAILURE = "Error: [unavailable] getaddrinfo ENOTFOUND api2.cursor.sh";
+const REAL_CURSOR_OUT_OF_USAGE =
+  "Error: Increase limits for faster responses: You're out of usage. Switch to Auto, or ask your admin to increase your limit to continue.";
 
 const capture = (stderr: string): Capture => ({
   exitCode: 1,
@@ -49,6 +51,11 @@ describe("isUnavailableText: the provider cannot be reached (F9, D3)", () => {
 describe("failure()", () => {
   it("classifies the real DNS failure of the provider API as unavailable", () => {
     expect(failure("exited with 1", capture(REAL_DNS_FAILURE), null)).toMatchObject({ kind: "unavailable" });
+  });
+
+  it("classifies Cursor out-of-usage stderr as unavailable (NG4)", () => {
+    expect(isUnavailableText(REAL_CURSOR_OUT_OF_USAGE)).toBe(true);
+    expect(failure("exited with 1", capture(REAL_CURSOR_OUT_OF_USAGE), null)).toMatchObject({ kind: "unavailable" });
   });
 
   it("keeps a workspace network error an ordinary error", () => {

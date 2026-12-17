@@ -81,7 +81,7 @@ export function sessionToken(value: unknown): string | null {
  * else stay ordinary provider errors.
  */
 const UNAVAILABLE =
-  /usage limit|hit your [\w -]*limit|limit reached|limit · resets|quota|credit balance|out of credits|not logged in|please (run )?\/?log ?in|log in again|invalid api key|authentication (failed|required|error)|unauthenticated|unauthorized|\b401\b/i;
+  /usage limit|out of usage|increase your limit|hit your [\w -]*limit|limit reached|limit · resets|quota|credit balance|out of credits|not logged in|please (run )?\/?log ?in|log in again|invalid api key|authentication (failed|required|error)|unauthenticated|unauthorized|\b401\b/i;
 
 /**
  * The provider's own API cannot be reached from this machine (F9, spec v2.6.0 D3): its `[unavailable]` error tag, or
