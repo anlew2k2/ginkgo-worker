@@ -11,7 +11,16 @@ import type { Capture } from "../src/services/supervisor/supervisor.ts";
 import { createCursorAdapter } from "../src/services/providers/cursor.ts";
 import type { ProviderAdapter } from "../src/services/providers/types.ts";
 import { DEFAULT_TIMINGS, type WorkerContext } from "../src/usecases/context.ts";
-import { invocationCost, runProviders } from "../src/usecases/providerRun.ts";
+import { invocationCost, invocationTokens, runProviders } from "../src/usecases/providerRun.ts";
+
+// Codex usage as reported: thread totals (measured on codex-cli 0.177, three identical turns in one thread).
+function codexTotals(input: number, cached: number, output: number) {
+  return {
+    kind: "ok" as const,
+    sessionId: "t",
+    usage: { model: null, input_tokens: input - cached, output_tokens: output, cached_tokens: cached, session_totals: true },
+  };
+}
 
 let dir: string;
 beforeEach(async () => {
@@ -110,6 +119,16 @@ describe("provider run", () => {
     expect(invocationCost(ok(2.5), { sessionCostUsd: 2 })).toBe(0.5);
     expect(invocationCost(ok(2.5), {})).toBeUndefined();
     expect(invocationCost({ kind: "error", detail: "x", usage: null }, null)).toBeUndefined();
+  });
+
+  it("turns a resumed session's token totals into the invocation's tokens (Codex)", () => {
+    const second = invocationTokens(codexTotals(32580, 27670, 10), { sessionTokens: { input_tokens: 4889, output_tokens: 5, cached_tokens: 11392 } });
+    expect(second.usage).toMatchObject({ input_tokens: 21, output_tokens: 5, cached_tokens: 16278 });
+    const first = codexTotals(16281, 11392, 5);
+    expect(invocationTokens(first, null)).toBe(first);
+    expect(invocationTokens(first, {})).toBe(first);
+    const perInvocation = { kind: "ok" as const, sessionId: "c", usage: { model: null, input_tokens: 9, output_tokens: 1, cached_tokens: 0 } };
+    expect(invocationTokens(perInvocation, { sessionTokens: { input_tokens: 5, output_tokens: 1, cached_tokens: 0 } })).toBe(perInvocation);
   });
 
   it("skips a provider cooling down after a quota error, and releases while every provider is cooling", async () => {

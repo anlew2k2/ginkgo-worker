@@ -45,6 +45,12 @@ export interface UsageReport {
    * session's cost on a resumed session, not the invocation's, so the worker turns it into the invocation's cost.
    */
   session_cost_usd?: number;
+  /**
+   * True when the token counts are the provider session's totals so far, not the invocation's: Codex reports thread
+   * totals on `turn.completed`, so a resumed invocation repeats every earlier turn. The worker subtracts the totals
+   * recorded after the session's previous step.
+   */
+  session_totals?: boolean;
 }
 
 /**

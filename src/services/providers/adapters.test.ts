@@ -74,19 +74,19 @@ describe("provider adapters", () => {
     expect(claude.parse(capture({ exitCode: 1, stderr: "boom" }))).toMatchObject({ kind: "error", detail: expect.stringContaining("exited with 1") });
   });
 
-  it("codex: sums usage over turns and treats turn.failed as a provider error", () => {
+  it("codex: reports the last turn's thread totals as session totals and treats turn.failed as a provider error", () => {
     const codex = createCodexAdapter(env);
     expect(codex.launch(input).args.at(-1)).toContain("/a/prompt.md");
     const ok = [
       { type: "thread.started", thread_id: "t" },
       { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 9 } },
-      { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 1 } },
+      { type: "turn.completed", usage: { input_tokens: 110, cached_input_tokens: 40, output_tokens: 10 } },
     ]
       .map((e) => JSON.stringify(e))
       .join("\n");
     expect(codex.parse(capture({ stdout: ok }))).toEqual({
       kind: "ok",
-      usage: { model: null, input_tokens: 70, output_tokens: 10, cached_tokens: 40 },
+      usage: { model: null, input_tokens: 70, output_tokens: 10, cached_tokens: 40, session_totals: true },
       sessionId: "t",
     });
     expect(codex.parse(capture({ stdout: JSON.stringify({ type: "turn.failed", error: { message: "rate limit" } }) }))).toMatchObject({

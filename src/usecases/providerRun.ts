@@ -7,7 +7,8 @@
 import { rm } from "node:fs/promises";
 import type { Usage } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, ReleaseRequired } from "../domain/failure.ts";
-import type { LaunchInput, ProviderAdapter, ProviderOutcome } from "../services/providers/types.ts";
+import type { LaunchInput, ProviderAdapter, ProviderOutcome, UsageReport } from "../services/providers/types.ts";
+import type { SessionTokens } from "../services/runSession.ts";
 import { runSupervised } from "../services/supervisor/supervisor.ts";
 import type { WorkerContext } from "./context.ts";
 
@@ -19,7 +20,13 @@ export interface ProviderRunInput {
   deadline: number;
   signal: AbortSignal;
   /** The run's session to go on in, with the prompt written for it and the session's cost before this step, if known. */
-  resume?: { provider: string; sessionId: string; promptPath: string; sessionCostUsd?: number };
+  resume?: { provider: string; sessionId: string; promptPath: string } & SessionBaseline;
+}
+
+/** What the run's session had spent before this step, as last reported, to turn session totals into the step's own. */
+export interface SessionBaseline {
+  sessionCostUsd?: number;
+  sessionTokens?: SessionTokens;
 }
 
 export interface ProviderRun {
@@ -31,6 +38,8 @@ export interface ProviderRun {
   resumed: boolean;
   /** The provider session's cost so far, as reported, when the provider reports one. */
   sessionCostUsd: number | null;
+  /** The provider session's token totals so far, when the provider reports totals (Codex). */
+  sessionTokens: SessionTokens | null;
 }
 
 type Ctx = Pick<WorkerContext, "paths" | "timings" | "log" | "cooldowns">;
@@ -90,12 +99,36 @@ export function addUsage(total: Usage | null, provider: string, outcome: Provide
  * The invocation's own cost from the session cost the provider reported: all of it for a new session; for a resumed
  * one, the growth since the cost recorded before it, or unknown without that record.
  */
-export function invocationCost(outcome: ProviderOutcome, resumedFrom: { sessionCostUsd?: number } | null): number | undefined {
+export function invocationCost(outcome: ProviderOutcome, resumedFrom: SessionBaseline | null): number | undefined {
   const sessionCost = outcome.usage?.session_cost_usd;
   if (sessionCost === undefined) return undefined;
   if (resumedFrom === null) return sessionCost;
   if (resumedFrom.sessionCostUsd === undefined) return undefined;
   return Math.max(0, sessionCost - resumedFrom.sessionCostUsd);
+}
+
+/**
+ * The invocation's own token counts: a provider that reports session totals (Codex) repeats earlier turns on a
+ * resumed session, so the totals recorded before it are subtracted; without that record they are kept as reported.
+ */
+export function invocationTokens(outcome: ProviderOutcome, resumedFrom: SessionBaseline | null): ProviderOutcome {
+  const report = outcome.usage;
+  const before = resumedFrom?.sessionTokens;
+  if (!report?.session_totals || before === undefined) return outcome;
+  const own: UsageReport = {
+    ...report,
+    input_tokens: Math.max(0, report.input_tokens - before.input_tokens),
+    output_tokens: Math.max(0, report.output_tokens - before.output_tokens),
+    cached_tokens: Math.max(0, report.cached_tokens - before.cached_tokens),
+  };
+  return { ...outcome, usage: own };
+}
+
+/** The session's token totals after the invocation, when the provider reports totals. */
+function sessionTokensOf(outcome: ProviderOutcome): SessionTokens | null {
+  const report = outcome.usage;
+  if (!report?.session_totals) return null;
+  return { input_tokens: report.input_tokens, output_tokens: report.output_tokens, cached_tokens: report.cached_tokens };
 }
 
 /** Usage spent by the attempt's provider invocations so far. */
@@ -113,7 +146,7 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
     return null;
   }
   const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors, spent);
-  spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, resume));
+  spent.usage = addUsage(spent.usage, provider.name, invocationTokens(outcome, resume), invocationCost(outcome, resume));
   coolDown(ctx, provider, outcome);
   if (outcome.kind === "ok")
     return {
@@ -122,6 +155,7 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
       sessionId: outcome.sessionId ?? resume.sessionId,
       resumed: true,
       sessionCostUsd: outcome.usage?.session_cost_usd ?? null,
+      sessionTokens: sessionTokensOf(outcome),
     };
   ctx.log.warn("session.resume_failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
   errors.push(`${provider.name} (resumed session): ${outcome.detail}`);
@@ -158,6 +192,7 @@ export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<P
         sessionId: outcome.sessionId,
         resumed: false,
         sessionCostUsd: outcome.usage?.session_cost_usd ?? null,
+        sessionTokens: sessionTokensOf(outcome),
       };
     if (outcome.kind === "unavailable") unavailable++;
     coolDown(ctx, provider, outcome);

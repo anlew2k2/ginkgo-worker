@@ -130,7 +130,7 @@ export async function recordSession(
   ctx: Pick<WorkerContext, "paths" | "log">,
   claim: Claim,
   continued: RunSession | null,
-  run: Pick<ProviderRun, "provider" | "sessionId" | "resumed" | "sessionCostUsd">,
+  run: Pick<ProviderRun, "provider" | "sessionId" | "resumed" | "sessionCostUsd" | "sessionTokens">,
 ): Promise<void> {
   const runId = claim.run.run_id;
   try {
@@ -146,6 +146,7 @@ export async function recordSession(
       workflow_hash: claim.run.workflow_hash,
       actions,
       ...(run.sessionCostUsd === null ? {} : { cost_usd: run.sessionCostUsd }),
+      ...(run.sessionTokens === null ? {} : { tokens: run.sessionTokens }),
     });
   } catch (error) {
     // Only the next step's speed depends on it: that step starts a new session.
@@ -195,6 +196,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
               sessionId: continued.session_id,
               promptPath: dirs.promptContinued,
               ...(continued.cost_usd === undefined ? {} : { sessionCostUsd: continued.cost_usd }),
+              ...(continued.tokens === undefined ? {} : { sessionTokens: continued.tokens }),
             },
           }
         : {}),

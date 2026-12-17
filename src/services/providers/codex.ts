@@ -1,6 +1,7 @@
 // Codex CLI: headless `codex exec --json` (JSONL events), or `codex exec … resume <id>` to go on in an earlier
-// session. Usage is summed over `turn.completed` events; the session id is `thread.started.thread_id`; failures
-// arrive as `error` or `turn.failed` events.
+// session. `turn.completed` usage is the thread's totals so far (measured on codex-cli 0.177: three identical resumed
+// turns report output 5, 10, 15), so the last event is reported as session totals; the session id is
+// `thread.started.thread_id`; failures arrive as `error` or `turn.failed` events.
 import { isRecord } from "../../lib/decode.ts";
 import type { Capture } from "../supervisor/supervisor.ts";
 import { abnormalExit, count, failure, instruction, probeVersion, providerEnv, record, sessionToken } from "./common.ts";
@@ -21,18 +22,17 @@ export function codexEvents(stdout: string): Record<string, unknown>[] {
 }
 
 export function codexUsage(events: Record<string, unknown>[]): UsageReport | null {
-  const turns = events.filter((e) => e.type === "turn.completed").map((e) => record(e.usage));
-  if (turns.length === 0) return null;
-  let input = 0;
-  let output = 0;
-  let cached = 0;
-  for (const u of turns) {
-    const c = count(u.cached_input_tokens);
-    input += Math.max(0, count(u.input_tokens) - c);
-    output += count(u.output_tokens);
-    cached += c;
-  }
-  return { model: null, input_tokens: input, output_tokens: output, cached_tokens: cached };
+  const last = events.findLast((e) => e.type === "turn.completed");
+  if (last === undefined) return null;
+  const u = record(last.usage);
+  const cached = count(u.cached_input_tokens);
+  return {
+    model: null,
+    input_tokens: Math.max(0, count(u.input_tokens) - cached),
+    output_tokens: count(u.output_tokens),
+    cached_tokens: cached,
+    session_totals: true,
+  };
 }
 
 export function codexSessionId(events: Record<string, unknown>[]): string | null {
