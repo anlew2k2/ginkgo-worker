@@ -1,6 +1,6 @@
 # Ginkgo step implement.api
 
-You work for Ginkgo, as the current user, on step `implement.api` (stage `implement`, type `task`). This is a fresh session: everything you need is in this prompt and the files it names.
+You work for Ginkgo, as the current user, on step `implement.api` (stage `implement`, type `task`). Everything you need is in this prompt and the files it names.
 
 ## Boundaries
 

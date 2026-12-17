@@ -1,5 +1,7 @@
 // prompt.md assembly (workflows.md §Ghép prompt): the locked prompts of this package (prompts/), then the step
-// instruction from the workflow (or the plan node's content), then `## Actions` numbered in declared order.
+// instruction from the workflow (or the plan node's content), then `## Actions` numbered in declared order. A
+// prompt that continues the run's session (API 3.2) adds continued.md after the boundaries and names, without repeating them, the
+// actions that session was already given.
 // `{{name}}` placeholders exist only in prompts/ and only with KNOWN_PLACEHOLDERS; workflow text is never filled.
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -58,6 +60,8 @@ export interface PromptContext {
   /** The workflow's step instruction, or the plan node's content. */
   instruction: string;
   actions: readonly { id: string; content: string }[];
+  /** The prompt goes on in the run's session, which was already given these actions in full. */
+  continued?: { actionsGiven: ReadonlySet<string> };
 }
 
 async function readTemplate(dir: string, name: string): Promise<string> {
@@ -91,10 +95,18 @@ export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_D
   if (ctx.stepType === "synthesis")
     values.delivery_rule = await fragment(dir, ctx.isLastStage ? "synthesis/last-stage.md" : "synthesis/not-last-stage.md", values);
   const parts: string[] = [];
-  for (const name of ["boundaries.md", "workdir.md", "inputs.md", "output.md", `types/${ctx.stepType}.md`]) parts.push(await fragment(dir, name, values));
+  for (const name of ["boundaries.md", "workdir.md", "inputs.md", "output.md", `types/${ctx.stepType}.md`]) {
+    parts.push(await fragment(dir, name, values));
+    if (name === "boundaries.md" && ctx.continued) parts.push(await readTemplate(dir, "continued.md"));
+  }
   parts.push(`## Instruction\n\n${ctx.instruction.trim()}`);
   if (ctx.actions.length > 0) {
-    const numbered = ctx.actions.map((action, i) => `### ${i + 1}. ${action.id}\n\n${action.content.trim()}`);
+    const given = ctx.continued?.actionsGiven;
+    const numbered = ctx.actions.map((action, i) =>
+      given?.has(action.id)
+        ? `### ${i + 1}. ${action.id}\n\nGiven in full earlier in this session; it applies as given.`
+        : `### ${i + 1}. ${action.id}\n\n${action.content.trim()}`,
+    );
     parts.push(`## Actions\n\nDo these actions in order, as part of this step.\n\n${numbered.join("\n\n")}`);
   }
   return `${parts.join("\n\n")}\n`;

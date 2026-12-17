@@ -70,6 +70,11 @@ export function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
+/** A provider session id from its output: a short token without spaces or option dashes, else null. */
+export function sessionToken(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) ? value : null;
+}
+
 /**
  * Provider text that means it cannot run a session on this machine at the moment: no login or credentials, or an
  * exhausted quota or usage limit (NG4). A heuristic over the provider's own messages; rate limits and everything

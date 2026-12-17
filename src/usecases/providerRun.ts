@@ -1,12 +1,13 @@
-// Running the agent (K17, K18, O5): a fresh session per provider, in `worker.providers` order, all in the run
-// folder. A provider failure moves on to the next usable provider; when every provider failed the attempt is
+// Running the agent (K17, K18, O5): when the step continues the run's session (API 3.2) and that provider can run
+// here, it first resumes that session with the shorter continuation prompt; should the resume fail, or without a
+// session to continue, a new session per provider, in `worker.providers` order, all in the run folder. A provider failure moves on to the next usable provider; when every provider failed the attempt is
 // FAILED/PROVIDER, except when none of them could run at all (not installed, no login, quota exhausted): then
 // the worker cannot do the run and releases it (NG4). The step timeout covers the whole attempt: FAILED/TIMEOUT.
 // Cancel, lease loss and shutdown stop the group and surface as the signal's reason.
 import { rm } from "node:fs/promises";
 import type { Usage } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, ReleaseRequired } from "../domain/failure.ts";
-import type { LaunchInput, ProviderAdapter } from "../services/providers/types.ts";
+import type { LaunchInput, ProviderAdapter, ProviderOutcome } from "../services/providers/types.ts";
 import { runSupervised } from "../services/supervisor/supervisor.ts";
 import type { WorkerContext } from "./context.ts";
 
@@ -17,41 +18,75 @@ export interface ProviderRunInput {
   resultPath: string;
   deadline: number;
   signal: AbortSignal;
+  /** The run's session to go on in, with the prompt written for it. */
+  resume?: { provider: string; sessionId: string; promptPath: string };
 }
 
 export interface ProviderRun {
   usage: Usage;
+  provider: string;
+  /** The provider session the step ran in, when the provider named one. */
+  sessionId: string | null;
+  /** True when the step went on in the run's session. */
+  resumed: boolean;
 }
 
-export async function runProviders(ctx: Pick<WorkerContext, "paths" | "timings" | "log">, input: ProviderRunInput): Promise<ProviderRun> {
+type Ctx = Pick<WorkerContext, "paths" | "timings" | "log">;
+
+async function runOne(ctx: Ctx, input: ProviderRunInput, provider: ProviderAdapter, launch: LaunchInput, errors: readonly string[]): Promise<ProviderOutcome> {
+  const remaining = input.deadline - Date.now();
+  if (remaining <= 0) throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);
+  const spec = provider.launch(launch);
+  ctx.log.info("provider.start", { attempt_id: input.attemptId, provider: provider.name, ...(launch.resumeSessionId ? { resumed: true } : {}) });
+  const capture = await runSupervised(
+    { key: input.attemptId, label: provider.name, executable: spec.executable, args: spec.args, cwd: spec.cwd, env: spec.env, timeoutMs: remaining },
+    {
+      journalDir: ctx.paths.journal,
+      graceMs: ctx.timings.stopGraceMs,
+      stdoutCap: ctx.timings.captureBytes,
+      stderrCap: ctx.timings.captureBytes,
+      signal: input.signal,
+    },
+  );
+  if (capture.stopped === "aborted") throw input.signal.reason;
+  if (capture.stopped === "timeout") throw new AttemptFailure("TIMEOUT", `provider ${provider.name} did not finish within step_timeout_minutes`);
+  return provider.parse(capture);
+}
+
+function usageOf(provider: ProviderAdapter, outcome: ProviderOutcome): Usage {
+  return outcome.usage
+    ? { provider: provider.name, ...outcome.usage }
+    : { provider: provider.name, model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
+}
+
+/** Go on in the run's session; null when it cannot (provider not usable here, or the resumed session failed). */
+async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[]): Promise<ProviderRun | null> {
+  const resume = input.resume;
+  if (!resume) return null;
+  const provider = input.providers.find((p) => p.name === resume.provider);
+  if (!provider) {
+    ctx.log.info("session.not_resumed", { attempt_id: input.attemptId, provider: resume.provider, reason: "provider not usable on this worker" });
+    return null;
+  }
+  const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors);
+  if (outcome.kind === "ok")
+    return { usage: usageOf(provider, outcome), provider: provider.name, sessionId: outcome.sessionId ?? resume.sessionId, resumed: true };
+  ctx.log.warn("session.resume_failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
+  errors.push(`${provider.name} (resumed session): ${outcome.detail}`);
+  await rm(input.resultPath, { force: true });
+  return null;
+}
+
+export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<ProviderRun> {
   if (input.providers.length === 0) throw new ReleaseRequired("no usable provider is configured on this worker");
   const errors: string[] = [];
+  const resumed = await resumeRun(ctx, input, errors);
+  if (resumed) return resumed;
   let unavailable = 0;
-  let usage: Usage | null = null;
   for (const [index, provider] of input.providers.entries()) {
     if (index > 0) await rm(input.resultPath, { force: true });
-    const remaining = input.deadline - Date.now();
-    if (remaining <= 0)
-      throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);
-    const spec = provider.launch(input.launch);
-    ctx.log.info("provider.start", { attempt_id: input.attemptId, provider: provider.name });
-    const capture = await runSupervised(
-      { key: input.attemptId, label: provider.name, executable: spec.executable, args: spec.args, cwd: spec.cwd, env: spec.env, timeoutMs: remaining },
-      {
-        journalDir: ctx.paths.journal,
-        graceMs: ctx.timings.stopGraceMs,
-        stdoutCap: ctx.timings.captureBytes,
-        stderrCap: ctx.timings.captureBytes,
-        signal: input.signal,
-      },
-    );
-    if (capture.stopped === "aborted") throw input.signal.reason;
-    if (capture.stopped === "timeout") throw new AttemptFailure("TIMEOUT", `provider ${provider.name} did not finish within step_timeout_minutes`);
-    const outcome = provider.parse(capture);
-    usage = outcome.usage
-      ? { provider: provider.name, ...outcome.usage }
-      : { provider: provider.name, model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
-    if (outcome.kind === "ok") return { usage };
+    const outcome = await runOne(ctx, input, provider, input.launch, errors);
+    if (outcome.kind === "ok") return { usage: usageOf(provider, outcome), provider: provider.name, sessionId: outcome.sessionId, resumed: false };
     if (outcome.kind === "unavailable") unavailable++;
     ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
     errors.push(`${provider.name}${outcome.kind === "unavailable" ? " (unavailable)" : ""}: ${outcome.detail}`);

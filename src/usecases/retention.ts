@@ -29,6 +29,9 @@ async function statusesOf(ctx: Pick<WorkerContext, "api">, runIds: readonly stri
 export async function pruneLocalData(ctx: Pick<WorkerContext, "api" | "paths" | "log">, now = Date.now()): Promise<void> {
   const attempts = await pruneOlderThan(ctx.paths.attempts, RETENTION_MS, now);
   if (attempts.length > 0) ctx.log.info("retention.attempts", { removed: attempts.length });
+  // A run's session record is rewritten at each of its steps; one untouched this long belongs to no live run.
+  const sessions = await pruneOlderThan(ctx.paths.sessions, UNKNOWN_RUN_RETENTION_MS, now);
+  if (sessions.length > 0) ctx.log.info("retention.sessions", { removed: sessions.length });
   const folders = await listChildren(ctx.paths.runs);
   if (folders.length === 0) return;
   let runs: Map<string, RunStatusEntry>;

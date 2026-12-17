@@ -26,11 +26,16 @@ function shellAdapter(name: string, script: string, unavailableExit = 69): Provi
       executable: "/bin/sh",
       args: ["-c", script],
       cwd: input.workdir,
-      env: { PATH: process.env.PATH ?? "/bin", RESULT: join(input.attemptDir, "result.md") },
+      env: {
+        PATH: process.env.PATH ?? "/bin",
+        RESULT: join(input.attemptDir, "result.md"),
+        PROMPT: input.promptPath,
+        RESUME: input.resumeSessionId ?? "",
+      },
     }),
     parse: (c: Capture) =>
       c.exitCode === 0
-        ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 } }
+        ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, sessionId: c.stdout.trim() || null }
         : { kind: c.exitCode === unavailableExit ? "unavailable" : "error", detail: `exit ${String(c.exitCode)}`, usage: null },
   };
 }
@@ -39,8 +44,14 @@ function ctx(): Pick<WorkerContext, "paths" | "timings" | "log"> {
   return { paths: resolvePaths({ GINKGO_HOME: dir }), timings: { ...DEFAULT_TIMINGS, stopGraceMs: 200 }, log: silentLogger };
 }
 
-function run(providers: ProviderAdapter[], deadlineMs = 10_000, signal = new AbortController().signal) {
+function run(
+  providers: ProviderAdapter[],
+  deadlineMs = 10_000,
+  signal = new AbortController().signal,
+  resume?: { provider: string; sessionId: string; promptPath: string },
+) {
   return runProviders(ctx(), {
+    ...(resume ? { resume } : {}),
     attemptId: "0193f000-0000-7000-8000-0000000000aa",
     providers,
     launch: { promptPath: join(dir, "prompt.md"), attemptDir: dir, workdir: dir, scratchDir: dir, readableDirs: [] },
@@ -57,6 +68,29 @@ describe("provider run", () => {
     const result = await run([first, second]);
     expect(result.usage).toMatchObject({ provider: "codex", model: "codex" });
     expect(await readFile(join(dir, "result.md"), "utf8")).toBe("done\n");
+  });
+
+  it("goes on in the run's session with the continuation prompt (API 3.2)", async () => {
+    const codex = shellAdapter("codex", 'echo "$PROMPT|$RESUME" > "$RESULT"; echo "$RESUME"');
+    const result = await run([shellAdapter("claude", "exit 2"), codex], 10_000, undefined, {
+      provider: "codex",
+      sessionId: "s-1",
+      promptPath: "/p/continued.md",
+    });
+    expect(result).toMatchObject({ provider: "codex", sessionId: "s-1", resumed: true });
+    expect(await readFile(join(dir, "result.md"), "utf8")).toBe("/p/continued.md|s-1\n");
+  });
+
+  it("starts a new session with the full prompt when the resumed session fails or its provider cannot run here", async () => {
+    const codex = shellAdapter(
+      "codex",
+      'if [ -n "$RESUME" ]; then echo partial > "$RESULT"; exit 2; fi; test ! -e "$RESULT" && echo "$PROMPT" > "$RESULT"; echo new-1',
+    );
+    const failed = await run([codex], 10_000, undefined, { provider: "codex", sessionId: "s-1", promptPath: "/p/continued.md" });
+    expect(failed).toMatchObject({ provider: "codex", sessionId: "new-1", resumed: false });
+    expect(await readFile(join(dir, "result.md"), "utf8")).toBe(`${join(dir, "prompt.md")}\n`);
+    const elsewhere = await run([codex], 10_000, undefined, { provider: "claude", sessionId: "s-1", promptPath: "/p/continued.md" });
+    expect(elsewhere).toMatchObject({ provider: "codex", resumed: false });
   });
 
   it("fails PROVIDER when every provider fails", async () => {

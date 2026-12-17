@@ -30,7 +30,7 @@ export function createFixtureAdapter(env: Record<string, string | undefined> = p
       if (capture.exitCode === FIXTURE_UNAVAILABLE_EXIT) return { kind: "unavailable", detail: "the fixture provider is unavailable", usage: null };
       const abnormal = abnormalExit(capture);
       if (abnormal) return failure(abnormal, capture, null);
-      return { kind: "ok", usage: { model: "fixture", input_tokens: 0, output_tokens: 0, cached_tokens: 0 } };
+      return { kind: "ok", usage: { model: "fixture", input_tokens: 0, output_tokens: 0, cached_tokens: 0 }, sessionId: null };
     },
   };
 }

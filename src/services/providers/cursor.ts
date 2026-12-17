@@ -1,6 +1,7 @@
-// Cursor Agent: headless `cursor-agent -p` with JSON output. The envelope carries `is_error` and `usage`.
+// Cursor Agent: headless `cursor-agent -p` with JSON output, `--resume <id>` to go on in an earlier session. The
+// envelope carries `is_error`, `usage` and `session_id`.
 import type { Capture } from "../supervisor/supervisor.ts";
-import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record } from "./common.ts";
+import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record, sessionToken } from "./common.ts";
 import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 
 export function cursorUsage(envelope: Record<string, unknown> | null): UsageReport | null {
@@ -16,6 +17,7 @@ export function createCursorAdapter(env: Record<string, string | undefined> = pr
     launch(input: LaunchInput) {
       const args = ["-p", instruction(input.promptPath), "--output-format", "json", "--force", "--trust", "--workspace", input.workdir];
       for (const dir of input.readableDirs) args.push("--add-dir", dir);
+      if (input.resumeSessionId !== undefined) args.push("--resume", input.resumeSessionId);
       return { executable, args, cwd: input.workdir, env: providerEnv(env, input) };
     },
     parse(capture: Capture) {
@@ -24,7 +26,7 @@ export function createCursorAdapter(env: Record<string, string | undefined> = pr
       const abnormal = abnormalExit(capture);
       if (abnormal) return failure(abnormal, capture, usage);
       if (envelope?.is_error === true) return failure("provider reported an error", capture, usage);
-      return { kind: "ok", usage };
+      return { kind: "ok", usage, sessionId: sessionToken(envelope?.session_id) };
     },
   };
 }

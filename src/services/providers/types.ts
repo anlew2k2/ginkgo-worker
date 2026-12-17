@@ -1,5 +1,5 @@
-// Provider adapter contract. An adapter builds a literal argv for one fresh session (K18) and classifies the
-// captured output. The agent's decision is not in the output: it is result.md in the attempt directory (A2).
+// Provider adapter contract. An adapter builds a literal argv for a new session, or one that resumes an earlier
+// session of the run (API 3.2), and classifies the captured output. The agent's decision is not in the output: it is result.md in the attempt directory (A2).
 import type { Capture } from "../supervisor/supervisor.ts";
 
 export interface LaunchInput {
@@ -11,6 +11,8 @@ export interface LaunchInput {
   scratchDir: string;
   /** Directories the agent may use besides its working directory (attempt directory, workspaces to read). */
   readableDirs: readonly string[];
+  /** Resume this provider session instead of starting a new one. */
+  resumeSessionId?: string;
   /** Fixture provider only: what the scripted agent needs to know about the step. */
   fixture?: FixtureStepInfo;
 }
@@ -44,7 +46,7 @@ export interface UsageReport {
  * is unavailable the worker releases the run instead of failing the attempt (NG4).
  */
 export type ProviderOutcome =
-  | { kind: "ok"; usage: UsageReport | null }
+  | { kind: "ok"; usage: UsageReport | null; /** The provider's session id, when its output names one. */ sessionId: string | null }
   | { kind: "error"; detail: string; usage: UsageReport | null }
   | { kind: "unavailable"; detail: string; usage: UsageReport | null };
 

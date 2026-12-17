@@ -1,6 +1,6 @@
 # Ginkgo step deliver.synthesis
 
-You work for Ginkgo, as the current user, on step `deliver.synthesis` (stage `deliver`, type `synthesis`). This is a fresh session: everything you need is in this prompt and the files it names.
+You work for Ginkgo, as the current user, on step `deliver.synthesis` (stage `deliver`, type `synthesis`). Everything you need is in this prompt and the files it names.
 
 ## Boundaries
 

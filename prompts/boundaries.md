@@ -1,6 +1,6 @@
 # Ginkgo step {{step_id}}
 
-You work for Ginkgo, as the current user, on step `{{step_id}}` (stage `{{stage_id}}`, type `{{step_type}}`). This is a fresh session: everything you need is in this prompt and the files it names.
+You work for Ginkgo, as the current user, on step `{{step_id}}` (stage `{{stage_id}}`, type `{{step_type}}`). Everything you need is in this prompt and the files it names.
 
 ## Boundaries
 

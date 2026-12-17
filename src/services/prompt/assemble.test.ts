@@ -56,6 +56,25 @@ describe("prompt assembly", () => {
     await expect(text).toMatchFileSnapshot(join(GOLDEN, "task.md"));
   });
 
+  it("continues the run's session: adds the continuation note and names actions already given (API 3.2)", async () => {
+    const text = await assemblePrompt(
+      context({
+        instruction: "Fix the review findings.",
+        actions: [
+          { id: "skill-go-convention", content: "LONG CONVENTION TEXT" },
+          { id: "evidence", content: "What counts as evidence." },
+        ],
+        continued: { actionsGiven: new Set(["skill-go-convention"]) },
+      }),
+    );
+    await expect(text).toMatchFileSnapshot(join(GOLDEN, "task-continued.md"));
+    expect(text.indexOf("## This session goes on")).toBeLessThan(text.indexOf("## Working folder"));
+    expect(text).not.toContain("LONG CONVENTION TEXT");
+    expect(text).toContain("### 1. skill-go-convention\n\nGiven in full earlier in this session; it applies as given.");
+    expect(text).toContain("### 2. evidence\n\nWhat counts as evidence.");
+    expect(await assemblePrompt(context({}))).not.toContain("This session goes on");
+  });
+
   it("synthesis of the last stage", async () => {
     const text = await assemblePrompt(
       context({ stepType: "synthesis", stepId: "deliver.synthesis", stageId: "deliver", isLastStage: true, instruction: "Summarize the delivery." }),

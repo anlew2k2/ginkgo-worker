@@ -1,6 +1,6 @@
 # ginkgo-worker
 
-The worker of Ginkgo v3, a personal agentic software factory. It runs on your machine, takes task runs from `ginkgo-server`, runs their steps (up to two agents at once, one step at a time per run) with your agent CLIs (Claude Code, Codex, Antigravity, Cursor) in fresh sessions, checks their results and reports them. Ginkgo itself does no Git (API 3.0): when a task needs repositories, the agent clones, branches, commits, pushes or opens pull requests as the workflow and the task instruct.
+The worker of Ginkgo v3, a personal agentic software factory. It runs on your machine, takes task runs from `ginkgo-server`, runs their steps (up to two agents at once, one step at a time per run) with your agent CLIs (Claude Code, Codex, Antigravity, Cursor), checks their results and reports them. Ginkgo itself does no Git (API 3.0): when a task needs repositories, the agent clones, branches, commits, pushes or opens pull requests as the workflow and the task instruct. Since API 3.2 a run's steps go on in one agent session on this worker, so the agent keeps what it learned; a step the workflow marks `session: fresh`, such as a review, runs in a session of its own (`data/sessions/<run_id>.json` names the run's session).
 
 ## Use
 

@@ -1,6 +1,7 @@
-// Antigravity: headless `agy -p` with JSON output. The envelope carries `status` and `usage`.
+// Antigravity: headless `agy -p` with JSON output, `--conversation <id>` to go on in an earlier conversation. The
+// envelope carries `status`, `usage` and `conversation_id`.
 import type { Capture } from "../supervisor/supervisor.ts";
-import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record } from "./common.ts";
+import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record, sessionToken } from "./common.ts";
 import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 
 export function antigravityUsage(envelope: Record<string, unknown> | null): UsageReport | null {
@@ -21,6 +22,7 @@ export function createAntigravityAdapter(env: Record<string, string | undefined>
     launch(input: LaunchInput) {
       const args = ["-p", instruction(input.promptPath), "--output-format", "json", "--dangerously-skip-permissions"];
       for (const dir of input.readableDirs) args.push("--add-dir", dir);
+      if (input.resumeSessionId !== undefined) args.push("--conversation", input.resumeSessionId);
       return { executable, args, cwd: input.workdir, env: providerEnv(env, input) };
     },
     parse(capture: Capture) {
@@ -30,7 +32,7 @@ export function createAntigravityAdapter(env: Record<string, string | undefined>
       if (abnormal) return failure(abnormal, capture, usage);
       if (envelope !== null && envelope.status !== undefined && envelope.status !== "SUCCESS")
         return failure(`status ${typeof envelope.status === "string" ? envelope.status : JSON.stringify(envelope.status)}`, capture, usage);
-      return { kind: "ok", usage };
+      return { kind: "ok", usage, sessionId: sessionToken(envelope?.conversation_id) };
     },
   };
 }

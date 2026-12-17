@@ -11,10 +11,12 @@ import { actionCatalogue } from "../domain/workflow.ts";
 import { readRegularFileBounded } from "../lib/files.ts";
 import { attemptDirs, type AttemptDirs } from "../services/inputs.ts";
 import { touchRunFolder } from "../services/runFolder.ts";
+import { clearRunSession, readRunSession, writeRunSession, type RunSession } from "../services/runSession.ts";
 import type { AttemptHandle, JobResult } from "./attempt.ts";
 import type { WorkerContext } from "./context.ts";
 import { runProviders } from "./providerRun.ts";
-import { loadStepWorkflow, prepareRunFolder, writeInputs, writePrompt, type PreparedStep } from "./stepPrepare.ts";
+import { declaredStepOf, loadStepWorkflow, prepareRunFolder, writeInputs, writePrompt, type PreparedStep } from "./stepPrepare.ts";
+import type { ProviderRun } from "./providerRun.ts";
 
 const DEPS_PREFIX = "deps/";
 
@@ -98,6 +100,43 @@ function reportHitlLeak(ctx: WorkerContext, claim: Claim, result: JobResult, pat
   ctx.log.warn("f1_leak_detected", { attempt_id: claim.attempt_id, stage_id: claim.step.stage_id, step_id: claim.step.step_id, signals });
 }
 
+/**
+ * The run's session this step goes on in (API 3.2): none for a `fresh` step, in a run folder that was just created
+ * (the run's earlier work is not on this worker), or for a session of another workflow version.
+ */
+export async function sessionToContinue(
+  ctx: Pick<WorkerContext, "paths">,
+  claim: Claim,
+  prepared: Pick<PreparedStep, "runFolder">,
+  fresh: boolean,
+): Promise<RunSession | null> {
+  if (fresh || prepared.runFolder.created) return null;
+  const session = await readRunSession(ctx.paths.sessions, claim.run.run_id);
+  return session !== null && session.workflow_hash === claim.run.workflow_hash ? session : null;
+}
+
+/** After a `continue` step ran: the session it ran in becomes the run's session. A `fresh` step leaves it alone. */
+export async function recordSession(
+  ctx: Pick<WorkerContext, "paths" | "log">,
+  claim: Claim,
+  continued: RunSession | null,
+  run: Pick<ProviderRun, "provider" | "sessionId" | "resumed">,
+): Promise<void> {
+  const runId = claim.run.run_id;
+  try {
+    if (run.sessionId === null) {
+      await clearRunSession(ctx.paths.sessions, runId);
+      return;
+    }
+    const given = run.resumed && continued ? continued.actions : [];
+    const actions = [...new Set([...given, ...claim.step.actions])];
+    await writeRunSession(ctx.paths.sessions, runId, { provider: run.provider, session_id: run.sessionId, workflow_hash: claim.run.workflow_hash, actions });
+  } catch (error) {
+    // Only the next step's speed depends on it: that step starts a new session.
+    ctx.log.warn("session.record_failed", { attempt_id: claim.attempt_id, error });
+  }
+}
+
 export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: AttemptHandle): Promise<JobResult> {
   const step = claim.step;
   const dirs = attemptDirs(ctx.paths.attempts, claim.attempt_id);
@@ -108,6 +147,9 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
   const prepared: PreparedStep = { workflow, stage, runFolder, inputs };
   try {
     await writePrompt(ctx, claim, dirs, prepared);
+    const fresh = declaredStepOf(step, stage)?.session === "fresh";
+    const continued = await sessionToContinue(ctx, claim, prepared, fresh);
+    if (continued) await writePrompt(ctx, claim, dirs, prepared, { actionsGiven: new Set(continued.actions) });
     const live = ctx.live();
     const run = await runProviders(ctx, {
       attemptId: claim.attempt_id,
@@ -130,7 +172,9 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       resultPath: dirs.result,
       deadline,
       signal: handle.signal,
+      ...(continued ? { resume: { provider: continued.provider, sessionId: continued.session_id, promptPath: dirs.promptContinued } } : {}),
     });
+    if (!fresh) await recordSession(ctx, claim, continued, run);
     const result = finalize(claim, prepared, await readResult(dirs), run.usage);
     reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });
     return result;

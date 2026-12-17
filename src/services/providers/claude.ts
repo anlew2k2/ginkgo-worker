@@ -1,6 +1,7 @@
-// Claude Code: headless `claude -p` with JSON output. The envelope carries `is_error`, `usage` and `modelUsage`.
+// Claude Code: headless `claude -p` with JSON output, `--resume <id>` to go on in an earlier session. The envelope
+// carries `is_error`, `usage`, `modelUsage` and `session_id`.
 import type { Capture } from "../supervisor/supervisor.ts";
-import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record } from "./common.ts";
+import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record, sessionToken } from "./common.ts";
 import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 
 /** The provider's own error text, when it gave one as a string. */
@@ -28,6 +29,7 @@ export function createClaudeAdapter(env: Record<string, string | undefined> = pr
     launch(input: LaunchInput) {
       const args = ["-p", instruction(input.promptPath), "--output-format", "json", "--permission-mode", "bypassPermissions"];
       for (const dir of input.readableDirs) args.push("--add-dir", dir);
+      if (input.resumeSessionId !== undefined) args.push("--resume", input.resumeSessionId);
       return { executable, args, cwd: input.workdir, env: providerEnv(env, input) };
     },
     parse(capture: Capture) {
@@ -36,7 +38,7 @@ export function createClaudeAdapter(env: Record<string, string | undefined> = pr
       const abnormal = abnormalExit(capture);
       if (abnormal) return failure(abnormal, capture, usage, typeof envelope?.result === "string" ? envelope.result.slice(0, 300) : "");
       if (envelope?.is_error === true) return failure("provider reported an error", capture, usage, errorText(envelope.result, envelope.subtype));
-      return { kind: "ok", usage };
+      return { kind: "ok", usage, sessionId: sessionToken(envelope?.session_id) };
     },
   };
 }

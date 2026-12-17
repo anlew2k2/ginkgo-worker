@@ -10,6 +10,8 @@ export interface WorkflowStep {
   instruction: string;
   depends_on: string[];
   actions: string[];
+  /** API 3.2: `continue` (default) goes on in the run's agent session; `fresh` starts a session of its own. */
+  session: "continue" | "fresh";
 }
 
 export interface WorkflowStage {
@@ -60,6 +62,7 @@ export function decodeWorkflowIndex(value: unknown): WorkflowIndex {
             instruction: relPath(step.instruction, `${tp}.instruction`),
             depends_on: ids(step.depends_on, `${tp}.depends_on`),
             actions: ids(step.actions, `${tp}.actions`),
+            session: step.session === undefined ? "continue" : asOneOf(step.session, `${tp}.session`, ["continue", "fresh"] as const),
           };
         }),
       };

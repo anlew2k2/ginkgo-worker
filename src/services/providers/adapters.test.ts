@@ -25,6 +25,32 @@ const input: LaunchInput = { promptPath: "/a/prompt.md", attemptDir: "/a", workd
 const env = { PATH: "/bin", HOME: "/h", GINKGO_HOME: "/secret", DATABASE_URL: "postgres://x", PGPASSWORD: "p" };
 
 describe("provider adapters", () => {
+  it("resume an earlier session (API 3.2) and report the session id their output names", () => {
+    const resume: LaunchInput = { ...input, resumeSessionId: "s-1" };
+    const instructionText = "Read and follow the Ginkgo instructions in /a/prompt.md. Write result.md exactly as they require.";
+    // codex: `resume <id>` is a subcommand after the exec options, the instruction stays last.
+    const codexArgs = createCodexAdapter(env).launch(resume).args;
+    expect(codexArgs.slice(-3)).toEqual(["resume", "s-1", instructionText]);
+    expect(codexArgs).toEqual(expect.arrayContaining(["--json", "--cd", "/w", "--add-dir", "/ws"]));
+    expect(createCodexAdapter(env).launch(input).args).not.toContain("resume");
+    for (const [adapter, flag] of [
+      [createClaudeAdapter(env), "--resume"],
+      [createCursorAdapter(env), "--resume"],
+      [createAntigravityAdapter(env), "--conversation"],
+    ] as const) {
+      const args = adapter.launch(resume).args;
+      expect(args.slice(args.indexOf(flag), args.indexOf(flag) + 2)).toEqual([flag, "s-1"]);
+      expect(adapter.launch(input).args).not.toContain(flag);
+    }
+    expect(createClaudeAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, session_id: "c-1" }) }))).toMatchObject({ sessionId: "c-1" });
+    expect(createCursorAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, session_id: "u-1" }) }))).toMatchObject({ sessionId: "u-1" });
+    expect(createAntigravityAdapter(env).parse(capture({ stdout: JSON.stringify({ status: "SUCCESS", conversation_id: "g-1" }) }))).toMatchObject({
+      sessionId: "g-1",
+    });
+    // An id that could pass as an option or carries spaces is not resumed.
+    expect(createClaudeAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, session_id: "--x y" }) }))).toMatchObject({ sessionId: null });
+  });
+
   it("claude: literal argv, cwd at the workdir, scrubbed env, usage from the envelope", () => {
     const claude = createClaudeAdapter(env);
     const spec = claude.launch(input);
@@ -41,6 +67,7 @@ describe("provider adapters", () => {
     expect(claude.parse(capture({ stdout: envelope }))).toEqual({
       kind: "ok",
       usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 },
+      sessionId: null,
     });
     expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 500 overloaded" }) }))).toMatchObject({ kind: "error" });
     expect(claude.parse(capture({ exitCode: 1, stderr: "boom" }))).toMatchObject({ kind: "error", detail: expect.stringContaining("exited with 1") });
@@ -56,7 +83,11 @@ describe("provider adapters", () => {
     ]
       .map((e) => JSON.stringify(e))
       .join("\n");
-    expect(codex.parse(capture({ stdout: ok }))).toEqual({ kind: "ok", usage: { model: null, input_tokens: 70, output_tokens: 10, cached_tokens: 40 } });
+    expect(codex.parse(capture({ stdout: ok }))).toEqual({
+      kind: "ok",
+      usage: { model: null, input_tokens: 70, output_tokens: 10, cached_tokens: 40 },
+      sessionId: "t",
+    });
     expect(codex.parse(capture({ stdout: JSON.stringify({ type: "turn.failed", error: { message: "rate limit" } }) }))).toMatchObject({
       kind: "error",
       detail: expect.stringContaining("rate limit"),

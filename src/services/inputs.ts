@@ -9,6 +9,8 @@ export interface AttemptDirs {
   inputs: string;
   scratch: string;
   prompt: string;
+  /** The shorter prompt for a step that goes on in the run's session (API 3.2). */
+  promptContinued: string;
   result: string;
 }
 
@@ -19,6 +21,7 @@ export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDir
     inputs: join(root, "inputs"),
     scratch: join(root, "scratch"),
     prompt: join(root, "prompt.md"),
+    promptContinued: join(root, "prompt-continued.md"),
     result: join(root, "result.md"),
   };
 }

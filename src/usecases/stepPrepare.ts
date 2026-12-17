@@ -6,7 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { isLeaseLost, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Claim, ClaimStep } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, LeaseLost, ReleaseRequired } from "../domain/failure.ts";
-import { findStage, type WorkflowStage } from "../domain/workflow.ts";
+import { findStage, type WorkflowStage, type WorkflowStep } from "../domain/workflow.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { createAttemptDirs, writeInput, type AttemptDirs } from "../services/inputs.ts";
 import { assemblePrompt } from "../services/prompt/assemble.ts";
@@ -112,7 +112,22 @@ function stepInstruction(step: ClaimStep, workflow: LoadedWorkflow, stage: Workf
   return step.content;
 }
 
-export async function writePrompt(ctx: WorkerContext, claim: Claim, dirs: AttemptDirs, prepared: PreparedStep): Promise<void> {
+/** The declared step whose instruction this step runs (a replan synthesis runs its declared synthesis's), if any. */
+export function declaredStepOf(step: ClaimStep, stage: WorkflowStage): WorkflowStep | undefined {
+  return step.instruction_step_id ? stage.steps.find((s) => s.id === step.instruction_step_id) : undefined;
+}
+
+/**
+ * Write prompt.md; with `continued`, write prompt-continued.md instead, for going on in the run's session, which
+ * was already given those actions.
+ */
+export async function writePrompt(
+  ctx: WorkerContext,
+  claim: Claim,
+  dirs: AttemptDirs,
+  prepared: PreparedStep,
+  continued?: { actionsGiven: ReadonlySet<string> },
+): Promise<void> {
   const step = claim.step;
   const actions = step.actions.map((id) => {
     const content = prepared.workflow.files.get(`actions/${id}.md`);
@@ -135,6 +150,8 @@ export async function writePrompt(ctx: WorkerContext, claim: Claim, dirs: Attemp
     isLastStage: step.stage_index === step.stage_count - 1,
     instruction: stepInstruction(step, prepared.workflow, prepared.stage),
     actions,
+    ...(continued ? { continued } : {}),
   });
-  await locally("writing prompt.md", () => writeFile(dirs.prompt, text, { mode: 0o600 }));
+  const path = continued ? dirs.promptContinued : dirs.prompt;
+  await locally(`writing ${continued ? "prompt-continued.md" : "prompt.md"}`, () => writeFile(path, text, { mode: 0o600 }));
 }

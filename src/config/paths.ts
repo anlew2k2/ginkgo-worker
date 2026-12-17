@@ -10,6 +10,8 @@ export interface Paths {
   attempts: string;
   /** One working folder per run this worker held (NG5): `data/runs/<run_id>/`. */
   runs: string;
+  /** The agent session each run continues in on this worker (API 3.2): `data/sessions/<run_id>.json`. */
+  sessions: string;
   /** Supervisor journal of running provider groups. */
   journal: string;
   /** Attempts this worker holds a lease on (G8 cleanup). */
@@ -36,6 +38,7 @@ export function resolvePaths(env: Record<string, string | undefined> = process.e
     data,
     attempts: join(data, "attempts"),
     runs: join(data, "runs"),
+    sessions: join(data, "sessions"),
     journal: join(data, "supervisor"),
     leases: join(data, "leases"),
     workflows: join(data, "workflows"),
