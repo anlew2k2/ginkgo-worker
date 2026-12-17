@@ -137,6 +137,8 @@ export class FakeEngine {
   private inputsFor(step: EngineStep): ClaimInput[] {
     const inputs: ClaimInput[] = [
       { name: "task.md", ref: "task" },
+      // Every fake task depends on one finished task, so the loop tests carry the upstream input end to end.
+      { name: "upstream.md", ref: "upstream" },
       { name: "transcript.md", ref: "transcript" },
     ];
     for (const [stage] of this.stageResults) inputs.push({ name: `stages/${stage}.md`, ref: `stages/${stage}` });
@@ -191,6 +193,7 @@ export class FakeEngine {
     const attempt = this.attempts.get(attemptId);
     if (!attempt || !attempt.inputs.some((i) => i.ref === ref)) return null;
     if (ref === "task") return this.taskContent;
+    if (ref === "upstream") return "# Upstream tasks\n\n## Task `t-0` — Parent\n\nRun `r-0` (DONE)\n\nPR #1 open.\n";
     if (ref === "transcript") return "# Transcript\n\n_None._\n";
     if (ref.startsWith("stages/")) return this.stageResults.get(ref.slice("stages/".length)) ?? "";
     const step = this.find(attempt.step);

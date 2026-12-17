@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  x-ginkgo-server-commit: "bb10c2f42a1173841b9ce03f58d87dd4ae286977"
+  x-ginkgo-server-commit: "f7fbec20bbc95528bbd2e4bcf4bf7bc07716bc9a"
   title: Ginkgo server API
   version: "3.3"
   description: |
@@ -717,7 +717,7 @@ components:
     InputRef:
       type: string
       description: "`task`, `transcript`, `attempts`, `plan`, `stages/<stage_id>`, `deps/<step_key>`"
-      pattern: "^(task|transcript|attempts|plan|stages/[a-z][a-z0-9-]{0,31}|deps/[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9.-]{0,127})$"
+      pattern: "^(task|upstream|transcript|attempts|plan|stages/[a-z][a-z0-9-]{0,31}|deps/[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9.-]{0,127})$"
 
     ErrorBody:
       type: object
