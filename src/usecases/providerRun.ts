@@ -33,7 +33,7 @@ export interface ProviderRun {
   sessionCostUsd: number | null;
 }
 
-type Ctx = Pick<WorkerContext, "paths" | "timings" | "log">;
+type Ctx = Pick<WorkerContext, "paths" | "timings" | "log" | "cooldowns">;
 
 async function runOne(
   ctx: Ctx,
@@ -114,6 +114,7 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
   }
   const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors, spent);
   spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, resume));
+  coolDown(ctx, provider, outcome);
   if (outcome.kind === "ok")
     return {
       usage: spent.usage,
@@ -128,14 +129,25 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
   return null;
 }
 
+/** Note an unavailable provider's cooldown, so later attempts skip it until its reset. */
+function coolDown(ctx: Ctx, provider: ProviderAdapter, outcome: ProviderOutcome): void {
+  if (outcome.kind !== "unavailable" || !ctx.cooldowns) return;
+  const until = ctx.cooldowns.mark(provider.name, outcome.detail);
+  ctx.log.warn("provider.cooling_down", { provider: provider.name, until: new Date(until).toISOString() });
+}
+
 export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<ProviderRun> {
   if (input.providers.length === 0) throw new ReleaseRequired("no usable provider is configured on this worker");
+  const cooling = ctx.cooldowns?.allCoolingUntil(input.providers.map((p) => p.name)) ?? null;
+  if (cooling !== null) throw new ReleaseRequired(`every configured provider is out of use until ${new Date(cooling).toISOString()} (quota or usage limit)`);
+  const providers = input.providers.filter((p) => (ctx.cooldowns?.until(p.name) ?? null) === null);
   const errors: string[] = [];
   const spent: Spent = { usage: null };
-  const resumed = await resumeRun(ctx, input, errors, spent);
+  // A cooling provider is left out, so its session is not resumed either.
+  const resumed = await resumeRun(ctx, { ...input, providers }, errors, spent);
   if (resumed) return resumed;
-  let unavailable = 0;
-  for (const [index, provider] of input.providers.entries()) {
+  let unavailable = input.providers.length - providers.length;
+  for (const [index, provider] of providers.entries()) {
     if (index > 0) await rm(input.resultPath, { force: true });
     const outcome = await runOne(ctx, input, provider, input.launch, errors, spent);
     spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, null));
@@ -148,6 +160,7 @@ export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<P
         sessionCostUsd: outcome.usage?.session_cost_usd ?? null,
       };
     if (outcome.kind === "unavailable") unavailable++;
+    coolDown(ctx, provider, outcome);
     ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
     errors.push(`${provider.name}${outcome.kind === "unavailable" ? " (unavailable)" : ""}: ${outcome.detail}`);
   }

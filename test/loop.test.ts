@@ -215,7 +215,11 @@ ${BUILD}
   it("releases the run instead of failing the attempt when no provider can run (NG4)", async () => {
     engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - fail: UNAVAILABLE"), await sampleWorkflow());
     const worker = startWorker(home);
-    await until(() => engine.releases.length >= 2);
+    await until(() => engine.releases.length >= 1);
+    // The unavailable provider now cools down (default 15 minutes, no reset time named): the health checks of the
+    // test's short schedule cannot resume claims, so the run is not claimed and released again in a loop.
+    await sleep(1_500);
+    expect(engine.releases).toHaveLength(1);
     expect(await worker.stop()).toBe(0);
 
     expect(engine.completions).toEqual([]);

@@ -26,7 +26,10 @@ async function pauseUntilHealthy(ctx: WorkerContext, shutdown: AbortSignal): Pro
   const waits = ctx.timings.releaseRecheckMs;
   ctx.log.warn("worker.claims_paused", { reason: "a run was released because this worker cannot run it; claims resume after a health check passes" });
   for (let check = 0; !shutdown.aborted; check++) {
-    const wait = waits[Math.min(check, waits.length - 1)] ?? 900_000;
+    // While every provider is out of use until a reset it named, no health check can pass before that reset.
+    const names = ctx.live().providers.map((p) => p.name);
+    const cooling = ctx.cooldowns?.allCoolingUntil(names) ?? null;
+    const wait = Math.max(waits[Math.min(check, waits.length - 1)] ?? 900_000, cooling === null ? 0 : cooling - Date.now());
     ctx.log.info("worker.health_check_scheduled", { in_ms: wait, check: check + 1 });
     await sleep(wait, shutdown);
     if (shutdown.aborted) return;

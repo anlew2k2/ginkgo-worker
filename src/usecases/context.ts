@@ -4,6 +4,7 @@ import type { WorkerApi } from "../services/ginkgo-client/api.ts";
 import type { Paths } from "../config/paths.ts";
 import type { Settings } from "../config/settings.ts";
 import type { Logger } from "../lib/log.ts";
+import type { Cooldowns } from "../domain/cooldown.ts";
 import type { ProviderAdapter } from "../services/providers/types.ts";
 
 export interface Timings {
@@ -57,5 +58,7 @@ export interface WorkerContext {
   checkHealth: () => Promise<void>;
   timings: Timings;
   log: Logger;
+  /** Providers out of use until a reset they named (quota exhausted); absent in tests that do not need it. */
+  cooldowns?: Cooldowns;
   fetchWorkflow?: typeof fetch;
 }

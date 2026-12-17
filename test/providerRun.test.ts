@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolvePaths } from "../src/config/paths.ts";
+import { Cooldowns } from "../src/domain/cooldown.ts";
 import { AttemptFailure, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
 import type { Capture } from "../src/services/supervisor/supervisor.ts";
@@ -69,6 +70,15 @@ function run(
 const ok = (session_cost_usd: number) =>
   ({ kind: "ok", sessionId: "s", usage: { model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0, session_cost_usd } }) as const;
 
+const coolingInput = (providers: ProviderAdapter[]) => ({
+  attemptId: "0193f000-0000-7000-8000-0000000000ab",
+  providers,
+  launch: { promptPath: join(dir, "prompt.md"), attemptDir: dir, workdir: dir, scratchDir: dir, readableDirs: [] },
+  resultPath: join(dir, "result.md"),
+  deadline: Date.now() + 10_000,
+  signal: new AbortController().signal,
+});
+
 describe("provider run", () => {
   it("falls back to the next provider on a provider error, with a fresh result file", async () => {
     const first = shellAdapter("claude", 'echo partial > "$RESULT"; exit 2');
@@ -100,6 +110,19 @@ describe("provider run", () => {
     expect(invocationCost(ok(2.5), { sessionCostUsd: 2 })).toBe(0.5);
     expect(invocationCost(ok(2.5), {})).toBeUndefined();
     expect(invocationCost({ kind: "error", detail: "x", usage: null }, null)).toBeUndefined();
+  });
+
+  it("skips a provider cooling down after a quota error, and releases while every provider is cooling", async () => {
+    const cooldowns = new Cooldowns();
+    const withCooldowns = { ...ctx(), cooldowns };
+    const claude = shellAdapter("claude", "exit 69");
+    const codex = shellAdapter("codex", 'echo done > "$RESULT"');
+    expect((await runProviders(withCooldowns, coolingInput([claude, codex]))).provider).toBe("codex");
+    expect(cooldowns.until("claude")).not.toBeNull();
+    const second = await runProviders(withCooldowns, coolingInput([claude, codex]));
+    expect(second.usage.invocations).toBe(1);
+    cooldowns.mark("codex", "quota");
+    await expect(runProviders(withCooldowns, coolingInput([claude, codex]))).rejects.toBeInstanceOf(ReleaseRequired);
   });
 
   it("goes on in the run's session with the continuation prompt (API 3.2)", async () => {

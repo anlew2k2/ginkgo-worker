@@ -1,4 +1,5 @@
 // The three commands (W3, W6): `start`, `path`, `apply`.
+import { Cooldowns } from "../domain/cooldown.ts";
 import type { Paths } from "../config/paths.ts";
 import { changedRestartKeys, fingerprint, loadSettings } from "../config/settings.ts";
 import type { Logger } from "../lib/log.ts";
@@ -124,6 +125,7 @@ export async function startCommand(env: CommandEnv): Promise<number> {
       },
       timings,
       log: env.log,
+      cooldowns: new Cooldowns(),
       ...(env.fetch ? { fetchWorkflow: env.fetch } : {}),
     };
     await startupCleanup(env.paths, started.api, env.log, timings);
