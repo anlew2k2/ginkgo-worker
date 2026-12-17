@@ -13,6 +13,8 @@ export interface RunSession {
   workflow_hash: string;
   /** Ids of the actions whose full text this session was already given. */
   actions: string[];
+  /** The provider session's cost so far as it reported it, to turn the next resumed step's report into that step's cost. */
+  cost_usd?: number;
   updated_at: string;
 }
 
@@ -31,10 +33,10 @@ function decode(text: string): RunSession | null {
     return null;
   }
   if (!isRecord(value)) return null;
-  const { provider, session_id, workflow_hash, actions, updated_at } = value;
+  const { provider, session_id, workflow_hash, actions, updated_at, cost_usd } = value;
   if (typeof provider !== "string" || typeof session_id !== "string" || typeof workflow_hash !== "string" || typeof updated_at !== "string") return null;
   if (!Array.isArray(actions) || !actions.every((a): a is string => typeof a === "string")) return null;
-  return { provider, session_id, workflow_hash, actions, updated_at };
+  return { provider, session_id, workflow_hash, actions, updated_at, ...(typeof cost_usd === "number" && cost_usd >= 0 ? { cost_usd } : {}) };
 }
 
 /** The run's session record, or null when there is none or it cannot be read. */

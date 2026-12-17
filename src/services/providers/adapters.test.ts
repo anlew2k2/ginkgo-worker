@@ -67,7 +67,7 @@ describe("provider adapters", () => {
     });
     expect(claude.parse(capture({ stdout: envelope }))).toEqual({
       kind: "ok",
-      usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7, cache_write_tokens: 3, cost_usd: 0.25 },
+      usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7, cache_write_tokens: 3, session_cost_usd: 0.25 },
       sessionId: null,
     });
     expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 500 overloaded" }) }))).toMatchObject({ kind: "error" });

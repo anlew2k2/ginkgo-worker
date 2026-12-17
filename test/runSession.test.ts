@@ -44,11 +44,11 @@ describe("run session", () => {
   it("adds the step's actions to a resumed session, starts over for a new one, and forgets a session without id", async () => {
     await writeRunSession(ctx.paths.sessions, RUN, { provider: "codex", session_id: "s-1", workflow_hash: HASH, actions: ["evidence"] });
     const before = await readRunSession(ctx.paths.sessions, RUN);
-    await recordSession(ctx, claim(["skill-tdd", "evidence"]), before, { provider: "codex", sessionId: "s-1", resumed: true });
+    await recordSession(ctx, claim(["skill-tdd", "evidence"]), before, { provider: "codex", sessionId: "s-1", resumed: true, sessionCostUsd: null });
     expect(await readRunSession(ctx.paths.sessions, RUN)).toMatchObject({ session_id: "s-1", actions: ["evidence", "skill-tdd"] });
-    await recordSession(ctx, claim(["work-item"]), before, { provider: "claude", sessionId: "c-9", resumed: false });
-    expect(await readRunSession(ctx.paths.sessions, RUN)).toMatchObject({ provider: "claude", session_id: "c-9", actions: ["work-item"] });
-    await recordSession(ctx, claim([]), null, { provider: "fixture", sessionId: null, resumed: false });
+    await recordSession(ctx, claim(["work-item"]), before, { provider: "claude", sessionId: "c-9", resumed: false, sessionCostUsd: 1.25 });
+    expect(await readRunSession(ctx.paths.sessions, RUN)).toMatchObject({ provider: "claude", session_id: "c-9", actions: ["work-item"], cost_usd: 1.25 });
+    await recordSession(ctx, claim([]), null, { provider: "fixture", sessionId: null, resumed: false, sessionCostUsd: null });
     expect(await readRunSession(ctx.paths.sessions, RUN)).toBeNull();
   });
 

@@ -20,7 +20,7 @@ export function claudeUsage(envelope: Record<string, unknown> | null): UsageRepo
     output_tokens: count(usage.output_tokens),
     cached_tokens: count(usage.cache_read_input_tokens),
     cache_write_tokens: count(usage.cache_creation_input_tokens),
-    ...(typeof envelope.total_cost_usd === "number" && envelope.total_cost_usd >= 0 ? { cost_usd: envelope.total_cost_usd } : {}),
+    ...(typeof envelope.total_cost_usd === "number" && envelope.total_cost_usd >= 0 ? { session_cost_usd: envelope.total_cost_usd } : {}),
   };
 }
 

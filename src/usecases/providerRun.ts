@@ -18,8 +18,8 @@ export interface ProviderRunInput {
   resultPath: string;
   deadline: number;
   signal: AbortSignal;
-  /** The run's session to go on in, with the prompt written for it. */
-  resume?: { provider: string; sessionId: string; promptPath: string };
+  /** The run's session to go on in, with the prompt written for it and the session's cost before this step, if known. */
+  resume?: { provider: string; sessionId: string; promptPath: string; sessionCostUsd?: number };
 }
 
 export interface ProviderRun {
@@ -29,6 +29,8 @@ export interface ProviderRun {
   sessionId: string | null;
   /** True when the step went on in the run's session. */
   resumed: boolean;
+  /** The provider session's cost so far, as reported, when the provider reports one. */
+  sessionCostUsd: number | null;
 }
 
 type Ctx = Pick<WorkerContext, "paths" | "timings" | "log">;
@@ -68,10 +70,10 @@ async function runOne(
  * The attempt's usage over every provider invocation so far (API 3.3): token counts and cost add up, so a failed
  * resume or a fallback is counted; `provider` and `model` name the last invocation.
  */
-export function addUsage(total: Usage | null, provider: string, outcome: ProviderOutcome): Usage {
+export function addUsage(total: Usage | null, provider: string, outcome: ProviderOutcome, costOfInvocation?: number): Usage {
   const report = outcome.usage;
-  const cost = (total?.cost_usd ?? 0) + (report?.cost_usd ?? 0);
-  const anyCost = total?.cost_usd !== undefined || report?.cost_usd !== undefined;
+  const cost = (total?.cost_usd ?? 0) + (costOfInvocation ?? 0);
+  const anyCost = total?.cost_usd !== undefined || costOfInvocation !== undefined;
   return {
     provider,
     model: report?.model ?? null,
@@ -82,6 +84,18 @@ export function addUsage(total: Usage | null, provider: string, outcome: Provide
     ...(anyCost ? { cost_usd: Math.round(cost * 1e6) / 1e6 } : {}),
     invocations: (total?.invocations ?? 0) + 1,
   };
+}
+
+/**
+ * The invocation's own cost from the session cost the provider reported: all of it for a new session; for a resumed
+ * one, the growth since the cost recorded before it, or unknown without that record.
+ */
+export function invocationCost(outcome: ProviderOutcome, resumedFrom: { sessionCostUsd?: number } | null): number | undefined {
+  const sessionCost = outcome.usage?.session_cost_usd;
+  if (sessionCost === undefined) return undefined;
+  if (resumedFrom === null) return sessionCost;
+  if (resumedFrom.sessionCostUsd === undefined) return undefined;
+  return Math.max(0, sessionCost - resumedFrom.sessionCostUsd);
 }
 
 /** Usage spent by the attempt's provider invocations so far. */
@@ -99,8 +113,15 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
     return null;
   }
   const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors, spent);
-  spent.usage = addUsage(spent.usage, provider.name, outcome);
-  if (outcome.kind === "ok") return { usage: spent.usage, provider: provider.name, sessionId: outcome.sessionId ?? resume.sessionId, resumed: true };
+  spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, resume));
+  if (outcome.kind === "ok")
+    return {
+      usage: spent.usage,
+      provider: provider.name,
+      sessionId: outcome.sessionId ?? resume.sessionId,
+      resumed: true,
+      sessionCostUsd: outcome.usage?.session_cost_usd ?? null,
+    };
   ctx.log.warn("session.resume_failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
   errors.push(`${provider.name} (resumed session): ${outcome.detail}`);
   await rm(input.resultPath, { force: true });
@@ -117,8 +138,15 @@ export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<P
   for (const [index, provider] of input.providers.entries()) {
     if (index > 0) await rm(input.resultPath, { force: true });
     const outcome = await runOne(ctx, input, provider, input.launch, errors, spent);
-    spent.usage = addUsage(spent.usage, provider.name, outcome);
-    if (outcome.kind === "ok") return { usage: spent.usage, provider: provider.name, sessionId: outcome.sessionId, resumed: false };
+    spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, null));
+    if (outcome.kind === "ok")
+      return {
+        usage: spent.usage,
+        provider: provider.name,
+        sessionId: outcome.sessionId,
+        resumed: false,
+        sessionCostUsd: outcome.usage?.session_cost_usd ?? null,
+      };
     if (outcome.kind === "unavailable") unavailable++;
     ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
     errors.push(`${provider.name}${outcome.kind === "unavailable" ? " (unavailable)" : ""}: ${outcome.detail}`);

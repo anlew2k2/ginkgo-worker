@@ -40,8 +40,11 @@ export interface UsageReport {
   cached_tokens: number;
   /** Prompt-cache writes, when the provider reports them (billed above plain input). */
   cache_write_tokens?: number;
-  /** The cost the provider itself reported, in US dollars. */
-  cost_usd?: number;
+  /**
+   * The cost of the provider session so far as the provider reports it, in US dollars. Claude Code reports the whole
+   * session's cost on a resumed session, not the invocation's, so the worker turns it into the invocation's cost.
+   */
+  session_cost_usd?: number;
 }
 
 /**

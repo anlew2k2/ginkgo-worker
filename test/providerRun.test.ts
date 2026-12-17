@@ -10,7 +10,7 @@ import type { Capture } from "../src/services/supervisor/supervisor.ts";
 import { createCursorAdapter } from "../src/services/providers/cursor.ts";
 import type { ProviderAdapter } from "../src/services/providers/types.ts";
 import { DEFAULT_TIMINGS, type WorkerContext } from "../src/usecases/context.ts";
-import { runProviders } from "../src/usecases/providerRun.ts";
+import { invocationCost, runProviders } from "../src/usecases/providerRun.ts";
 
 let dir: string;
 beforeEach(async () => {
@@ -40,7 +40,7 @@ function shellAdapter(name: string, script: string, unavailableExit = 69): Provi
             kind: c.exitCode === unavailableExit ? "unavailable" : "error",
             detail: `exit ${String(c.exitCode)}`,
             // A failed session still spent tokens, like a provider error after some turns.
-            usage: { model: name, input_tokens: 5, output_tokens: 2, cached_tokens: 3, cache_write_tokens: 4, cost_usd: 0.5 },
+            usage: { model: name, input_tokens: 5, output_tokens: 2, cached_tokens: 3, cache_write_tokens: 4, session_cost_usd: 0.5 },
           },
   };
 }
@@ -66,6 +66,9 @@ function run(
   });
 }
 
+const ok = (session_cost_usd: number) =>
+  ({ kind: "ok", sessionId: "s", usage: { model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0, session_cost_usd } }) as const;
+
 describe("provider run", () => {
   it("falls back to the next provider on a provider error, with a fresh result file", async () => {
     const first = shellAdapter("claude", 'echo partial > "$RESULT"; exit 2');
@@ -90,6 +93,13 @@ describe("provider run", () => {
     const failed = await run([shellAdapter("claude", "exit 2"), shellAdapter("codex", "exit 3")]).catch((error: unknown) => error);
     expect(failed).toBeInstanceOf(AttemptFailure);
     expect(failed).toMatchObject({ failureCause: "PROVIDER", usage: { input_tokens: 10, invocations: 2, cost_usd: 1 } });
+  });
+
+  it("turns a resumed session's cumulative cost into the invocation's cost", () => {
+    expect(invocationCost(ok(2), null)).toBe(2);
+    expect(invocationCost(ok(2.5), { sessionCostUsd: 2 })).toBe(0.5);
+    expect(invocationCost(ok(2.5), {})).toBeUndefined();
+    expect(invocationCost({ kind: "error", detail: "x", usage: null }, null)).toBeUndefined();
   });
 
   it("goes on in the run's session with the continuation prompt (API 3.2)", async () => {
