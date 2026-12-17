@@ -21,9 +21,16 @@ function at(base: Date, hour12: number, minute: number, meridiem: string): Date 
 
 /**
  * The reset time a provider's message names, in the worker's local time zone (the CLIs print local times):
- * Claude Code "resets 1:10am", Codex "try again at 1:17 AM" or "try again at Dec 18th, 2026 1:17 AM". Null otherwise.
+ * Claude Code "resets 1:10am", Codex "try again at 1:17 AM" or "try again at Dec 18th, 2026 1:17 AM", Antigravity
+ * "Resets in 78h39m2s". Null otherwise.
  */
 export function parseResetTime(detail: string, now: Date): Date | null {
+  // Antigravity: "Resets in 78h39m2s."
+  const relative = /resets? in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(detail);
+  if (relative && (relative[1] ?? relative[2] ?? relative[3]) !== undefined) {
+    const seconds = Number(relative[1] ?? 0) * 3600 + Number(relative[2] ?? 0) * 60 + Number(relative[3] ?? 0);
+    return new Date(now.getTime() + seconds * 1000);
+  }
   const dated = /try again at ([A-Za-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2})\s*(am|pm)/i.exec(detail);
   if (dated) {
     const month = MONTHS.indexOf((dated[1] ?? "").toLowerCase());

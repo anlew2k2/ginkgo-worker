@@ -15,6 +15,11 @@ describe("parseResetTime", () => {
     expect(parseResetTime("try again at Dec 18th, 2026 1:17 AM.", now)).toEqual(new Date(2026, 11, 18, 1, 17));
   });
 
+  it("reads Antigravity's relative reset", () => {
+    expect(parseResetTime("Individual quota reached. Resets in 78h39m2s.", now)).toEqual(new Date(now.getTime() + (78 * 3600 + 39 * 60 + 2) * 1000));
+    expect(parseResetTime("Resets in 45m", now)).toEqual(new Date(now.getTime() + 45 * 60_000));
+  });
+
   it("returns null for a message without a time", () => {
     expect(parseResetTime("not logged in", now)).toBeNull();
   });
