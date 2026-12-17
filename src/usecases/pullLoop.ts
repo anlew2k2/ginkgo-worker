@@ -5,7 +5,8 @@
 // cannot run agents (or has a local problem it cannot fix), and the server may hand the released run straight
 // back, so claims pause entirely until a health check passes: after 1, 5 and 15 minutes, then every 15 minutes.
 // A running attempt keeps going meanwhile. A claim of a run that still has a local attempt supersedes it. On
-// shutdown the loop stops claiming and waits for its attempts to be released.
+// shutdown the loop stops claiming and waits for its attempts to be released. On drain (`ginkgo-worker drain`) it
+// stops claiming and lets its attempts finish normally, so an upgrade does not throw away the steps in progress.
 import { ApiError } from "../services/ginkgo-client/api.ts";
 import type { Claim } from "../services/ginkgo-client/decode.ts";
 import { sleep, withJitter } from "../lib/time.ts";
@@ -51,9 +52,14 @@ interface RunningAttempt {
   done: Promise<void>;
 }
 
-export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random: () => number = Math.random): Promise<void> {
+export async function pullLoop(
+  ctx: WorkerContext,
+  shutdown: AbortSignal,
+  random: () => number = Math.random,
+  drain: AbortSignal = new AbortController().signal,
+): Promise<void> {
   const running = new Map<string, RunningAttempt>();
-  const stopped = untilAborted(shutdown);
+  const stopped = Promise.race([untilAborted(shutdown), untilAborted(drain)]);
   /** Set while claims are paused after a release (held in an object: callbacks change it). */
   const pause: { until: Promise<void> | null } = { until: null };
   let idle = 0;
@@ -65,7 +71,7 @@ export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random
     const woken = new Promise<void>((resolve) => {
       wake = resolve;
     });
-    await Promise.race([sleep(withJitter(wait, 0.2, random), shutdown), woken]);
+    await Promise.race([sleep(withJitter(wait, 0.2, random), shutdown), woken, stopped]);
     wake = noop;
   };
   const startPause = () => {
@@ -93,7 +99,7 @@ export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random
       await older.done;
     }
   };
-  while (!shutdown.aborted) {
+  while (!shutdown.aborted && !drain.aborted) {
     if (pause.until !== null) {
       await Promise.race([pause.until, stopped]);
       continue;

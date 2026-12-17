@@ -69,7 +69,24 @@ export async function applyCommand(env: CommandEnv): Promise<number> {
   return 0;
 }
 
-/** Startup checks, cleanup, then the pull loop until SIGINT or SIGTERM. */
+/** Ask the running worker to drain: claim nothing new, let running attempts finish, then exit (SIGUSR2). */
+export async function drainCommand(env: CommandEnv): Promise<number> {
+  const pid = await readPid(env.paths.pid);
+  if (pid === null) {
+    env.out(`no running worker (${env.paths.pid} not found)`);
+    return 1;
+  }
+  try {
+    process.kill(pid, "SIGUSR2");
+  } catch (error) {
+    env.out(`cannot signal worker pid ${pid}: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  env.out(`draining: sent SIGUSR2 to worker pid ${pid}; it exits when its running attempts finish`);
+  return 0;
+}
+
+/** Startup checks, cleanup, then the pull loop until SIGINT or SIGTERM, or until drained (SIGUSR2). */
 export async function startCommand(env: CommandEnv): Promise<number> {
   const timings = env.timings ?? DEFAULT_TIMINGS;
   const signals = env.signals ?? process;
@@ -94,6 +111,11 @@ export async function startCommand(env: CommandEnv): Promise<number> {
     env.log.info("worker.stopping", { signal });
     shutdown.abort();
   };
+  const drain = new AbortController();
+  const onDrain = () => {
+    env.log.info("worker.draining", { reason: "SIGUSR2: no new claims; running attempts finish, then the worker exits" });
+    drain.abort();
+  };
   const onTerm = () => onStop("SIGTERM");
   const onInt = () => onStop("SIGINT");
   const onHup = () => {
@@ -113,6 +135,7 @@ export async function startCommand(env: CommandEnv): Promise<number> {
   signals.on("SIGTERM", onTerm);
   signals.on("SIGINT", onInt);
   signals.on("SIGHUP", onHup);
+  signals.on("SIGUSR2", onDrain);
   try {
     await writeFingerprint(env.paths, live.settings);
     const ctx: WorkerContext = {
@@ -139,7 +162,7 @@ export async function startCommand(env: CommandEnv): Promise<number> {
       mode: live.settings.worker.mode,
     });
     try {
-      await pullLoop(ctx, shutdown.signal);
+      await pullLoop(ctx, shutdown.signal, Math.random, drain.signal);
     } finally {
       stopRetention();
     }
@@ -148,6 +171,7 @@ export async function startCommand(env: CommandEnv): Promise<number> {
     signals.off("SIGTERM", onTerm);
     signals.off("SIGINT", onInt);
     signals.off("SIGHUP", onHup);
+    signals.off("SIGUSR2", onDrain);
     await releasePidFile(env.paths.pid);
   }
 }

@@ -230,6 +230,18 @@ ${BUILD}
     expect(engine.status).toBe("RUNNING");
   });
 
+  it("drains: claims nothing new and lets the running attempt finish instead of releasing it", async () => {
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - outcome: DONE\n      sleep_ms: 800"), await sampleWorkflow());
+    const worker = startWorker(home);
+    await until(() => engine.attempts.size === 1);
+    expect(await worker.drain()).toBe(0);
+    expect(engine.releases).toEqual([]);
+    expect(engine.completions).toHaveLength(1);
+    expect(engine.completions[0]).toMatchObject({ step: "intake.plan", body: { outcome: "DONE" } });
+    // The next step became READY but was not claimed: nothing runs and only the drained attempt completed.
+    expect(engine.attempts.size).toBe(0);
+  });
+
   it("abandons an attempt the user released, and releases the running attempt at shutdown instead of failing it", async () => {
     engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - sleep_ms: 30000"), await sampleWorkflow());
     const worker = startWorker(home);
