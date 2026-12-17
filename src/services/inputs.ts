@@ -12,6 +12,8 @@ export interface AttemptDirs {
   /** The shorter prompt for a step that goes on in the run's session (API 3.2). */
   promptContinued: string;
   result: string;
+  /** The step's scoped actions (fixed skills), one file each, read by the agent when its work is in scope. */
+  skills: string;
 }
 
 export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDirs {
@@ -23,6 +25,7 @@ export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDir
     prompt: join(root, "prompt.md"),
     promptContinued: join(root, "prompt-continued.md"),
     result: join(root, "result.md"),
+    skills: join(root, "skills"),
   };
 }
 

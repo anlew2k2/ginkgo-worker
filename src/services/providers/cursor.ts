@@ -7,7 +7,13 @@ import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 export function cursorUsage(envelope: Record<string, unknown> | null): UsageReport | null {
   if (!envelope) return null;
   const usage = record(envelope.usage);
-  return { model: null, input_tokens: count(usage.inputTokens), output_tokens: count(usage.outputTokens), cached_tokens: count(usage.cacheReadTokens) };
+  return {
+    model: null,
+    input_tokens: count(usage.inputTokens),
+    output_tokens: count(usage.outputTokens),
+    cached_tokens: count(usage.cacheReadTokens),
+    cache_write_tokens: count(usage.cacheWriteTokens),
+  };
 }
 
 export function createCursorAdapter(env: Record<string, string | undefined> = process.env, executable = "cursor-agent"): ProviderAdapter {

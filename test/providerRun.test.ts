@@ -36,7 +36,12 @@ function shellAdapter(name: string, script: string, unavailableExit = 69): Provi
     parse: (c: Capture) =>
       c.exitCode === 0
         ? { kind: "ok", usage: { model: name, input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, sessionId: c.stdout.trim() || null }
-        : { kind: c.exitCode === unavailableExit ? "unavailable" : "error", detail: `exit ${String(c.exitCode)}`, usage: null },
+        : {
+            kind: c.exitCode === unavailableExit ? "unavailable" : "error",
+            detail: `exit ${String(c.exitCode)}`,
+            // A failed session still spent tokens, like a provider error after some turns.
+            usage: { model: name, input_tokens: 5, output_tokens: 2, cached_tokens: 3, cache_write_tokens: 4, cost_usd: 0.5 },
+          },
   };
 }
 
@@ -68,6 +73,23 @@ describe("provider run", () => {
     const result = await run([first, second]);
     expect(result.usage).toMatchObject({ provider: "codex", model: "codex" });
     expect(await readFile(join(dir, "result.md"), "utf8")).toBe("done\n");
+  });
+
+  it("counts every invocation's usage, the failed ones too (API 3.3)", async () => {
+    const result = await run([shellAdapter("claude", "exit 2"), shellAdapter("codex", 'echo done > "$RESULT"')]);
+    expect(result.usage).toEqual({
+      provider: "codex",
+      model: "codex",
+      input_tokens: 6,
+      output_tokens: 3,
+      cached_tokens: 3,
+      cache_write_tokens: 4,
+      cost_usd: 0.5,
+      invocations: 2,
+    });
+    const failed = await run([shellAdapter("claude", "exit 2"), shellAdapter("codex", "exit 3")]).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(AttemptFailure);
+    expect(failed).toMatchObject({ failureCause: "PROVIDER", usage: { input_tokens: 10, invocations: 2, cost_usd: 1 } });
   });
 
   it("goes on in the run's session with the continuation prompt (API 3.2)", async () => {

@@ -75,7 +75,15 @@ export function settlementForError(error: unknown, signal: AbortSignal): Settlem
   if (reason instanceof ShutdownRequested) return { kind: "release", reason: SHUTDOWN_REASON };
   if (reason instanceof ReleaseRequired) return { kind: "release", reason: reason.reason };
   if (reason instanceof AttemptFailure)
-    return { kind: "complete", result: { outcome: "FAILED", failure: { cause: reason.failureCause, detail: reason.detail }, result_md: "" } };
+    return {
+      kind: "complete",
+      result: {
+        outcome: "FAILED",
+        failure: { cause: reason.failureCause, detail: reason.detail },
+        result_md: "",
+        ...(reason.usage ? { usage: reason.usage } : {}),
+      },
+    };
   const message = reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason);
   return { kind: "complete", result: { outcome: "FAILED", failure: { cause: "HARNESS", detail: `worker error: ${message}`.slice(0, 4_000) }, result_md: "" } };
 }

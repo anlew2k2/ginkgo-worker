@@ -9,15 +9,16 @@ describe("API version", () => {
     expect(doc).toMatchObject({ info: { version: CONTRACT_API_VERSION, "x-ginkgo-server-commit": expect.stringMatching(/^[0-9a-f]{40}$/) } });
   });
 
-  it("accepts the same major, warns on another minor, refuses another major", () => {
+  it("accepts the same major at least at its minor, warns on a newer minor, refuses an older minor or another major", () => {
     expect(compareApiVersion("3.0", "3.0")).toEqual({ ok: true, warning: null });
     expect(compareApiVersion("3.2", "3.0")).toMatchObject({ ok: true, warning: expect.stringContaining("minor") });
+    expect(compareApiVersion("3.2", "3.3")).toMatchObject({ ok: false, reason: expect.stringContaining("older") });
     expect(compareApiVersion("2.0", "3.0")).toMatchObject({ ok: false });
     expect(compareApiVersion("4.0", "3.0")).toMatchObject({ ok: false });
   });
 
-  it("is API 3.0 (no Git orchestration, NG6)", () => {
-    expect(CONTRACT_API_VERSION).toBe("3.0");
+  it("is API 3.3 (usage totals with cache writes, cost and invocations)", () => {
+    expect(CONTRACT_API_VERSION).toBe("3.3");
     expect(compareApiVersion("2.0")).toMatchObject({ ok: false });
   });
 });

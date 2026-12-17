@@ -86,7 +86,7 @@ export class FakeServer {
       authorization: req.headers.authorization,
       workerVersion: typeof req.headers["x-worker-version"] === "string" ? req.headers["x-worker-version"] : undefined,
     });
-    if (path === "/api/v1/meta") return send(res, 200, { api_version: "3.0", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies Meta);
+    if (path === "/api/v1/meta") return send(res, 200, { api_version: "3.3", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies Meta);
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(res, 401, "UNAUTHORIZED", "bad token");
     const engine = this.engine();
     if (path === "/api/v1/claims" && req.method === "POST") {

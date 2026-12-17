@@ -75,6 +75,19 @@ describe("prompt assembly", () => {
     expect(await assemblePrompt(context({}))).not.toContain("This session goes on");
   });
 
+  it("lists scoped skills with their scope and file instead of inlining them", async () => {
+    const text = await assemblePrompt(
+      context({
+        actions: [{ id: "evidence", content: "What counts as evidence." }],
+        skills: [{ id: "skill-go-convention", scope: "new and changed Go code in this run.", path: "/a/skills/skill-go-convention.md" }],
+      }),
+    );
+    expect(text).toContain("## Skills");
+    expect(text).toContain("- `skill-go-convention` — new and changed Go code in this run. File: `/a/skills/skill-go-convention.md`");
+    expect(text.indexOf("## Actions")).toBeLessThan(text.indexOf("## Skills"));
+    expect(await assemblePrompt(context({}))).not.toContain("## Skills");
+  });
+
   it("synthesis of the last stage", async () => {
     const text = await assemblePrompt(
       context({ stepType: "synthesis", stepId: "deliver.synthesis", stageId: "deliver", isLastStage: true, instruction: "Summarize the delivery." }),

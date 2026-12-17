@@ -33,9 +33,19 @@ export interface ProviderRun {
 
 type Ctx = Pick<WorkerContext, "paths" | "timings" | "log">;
 
-async function runOne(ctx: Ctx, input: ProviderRunInput, provider: ProviderAdapter, launch: LaunchInput, errors: readonly string[]): Promise<ProviderOutcome> {
+async function runOne(
+  ctx: Ctx,
+  input: ProviderRunInput,
+  provider: ProviderAdapter,
+  launch: LaunchInput,
+  errors: readonly string[],
+  spent: Spent,
+): Promise<ProviderOutcome> {
   const remaining = input.deadline - Date.now();
-  if (remaining <= 0) throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`);
+  if (remaining <= 0)
+    throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`, {
+      usage: spent.usage,
+    });
   const spec = provider.launch(launch);
   ctx.log.info("provider.start", { attempt_id: input.attemptId, provider: provider.name, ...(launch.resumeSessionId ? { resumed: true } : {}) });
   const capture = await runSupervised(
@@ -49,18 +59,38 @@ async function runOne(ctx: Ctx, input: ProviderRunInput, provider: ProviderAdapt
     },
   );
   if (capture.stopped === "aborted") throw input.signal.reason;
-  if (capture.stopped === "timeout") throw new AttemptFailure("TIMEOUT", `provider ${provider.name} did not finish within step_timeout_minutes`);
+  if (capture.stopped === "timeout")
+    throw new AttemptFailure("TIMEOUT", `provider ${provider.name} did not finish within step_timeout_minutes`, { usage: spent.usage });
   return provider.parse(capture);
 }
 
-function usageOf(provider: ProviderAdapter, outcome: ProviderOutcome): Usage {
-  return outcome.usage
-    ? { provider: provider.name, ...outcome.usage }
-    : { provider: provider.name, model: null, input_tokens: 0, output_tokens: 0, cached_tokens: 0 };
+/**
+ * The attempt's usage over every provider invocation so far (API 3.3): token counts and cost add up, so a failed
+ * resume or a fallback is counted; `provider` and `model` name the last invocation.
+ */
+export function addUsage(total: Usage | null, provider: string, outcome: ProviderOutcome): Usage {
+  const report = outcome.usage;
+  const cost = (total?.cost_usd ?? 0) + (report?.cost_usd ?? 0);
+  const anyCost = total?.cost_usd !== undefined || report?.cost_usd !== undefined;
+  return {
+    provider,
+    model: report?.model ?? null,
+    input_tokens: (total?.input_tokens ?? 0) + (report?.input_tokens ?? 0),
+    output_tokens: (total?.output_tokens ?? 0) + (report?.output_tokens ?? 0),
+    cached_tokens: (total?.cached_tokens ?? 0) + (report?.cached_tokens ?? 0),
+    cache_write_tokens: (total?.cache_write_tokens ?? 0) + (report?.cache_write_tokens ?? 0),
+    ...(anyCost ? { cost_usd: Math.round(cost * 1e6) / 1e6 } : {}),
+    invocations: (total?.invocations ?? 0) + 1,
+  };
+}
+
+/** Usage spent by the attempt's provider invocations so far. */
+interface Spent {
+  usage: Usage | null;
 }
 
 /** Go on in the run's session; null when it cannot (provider not usable here, or the resumed session failed). */
-async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[]): Promise<ProviderRun | null> {
+async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], spent: Spent): Promise<ProviderRun | null> {
   const resume = input.resume;
   if (!resume) return null;
   const provider = input.providers.find((p) => p.name === resume.provider);
@@ -68,9 +98,9 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[]): P
     ctx.log.info("session.not_resumed", { attempt_id: input.attemptId, provider: resume.provider, reason: "provider not usable on this worker" });
     return null;
   }
-  const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors);
-  if (outcome.kind === "ok")
-    return { usage: usageOf(provider, outcome), provider: provider.name, sessionId: outcome.sessionId ?? resume.sessionId, resumed: true };
+  const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors, spent);
+  spent.usage = addUsage(spent.usage, provider.name, outcome);
+  if (outcome.kind === "ok") return { usage: spent.usage, provider: provider.name, sessionId: outcome.sessionId ?? resume.sessionId, resumed: true };
   ctx.log.warn("session.resume_failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
   errors.push(`${provider.name} (resumed session): ${outcome.detail}`);
   await rm(input.resultPath, { force: true });
@@ -80,17 +110,19 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[]): P
 export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<ProviderRun> {
   if (input.providers.length === 0) throw new ReleaseRequired("no usable provider is configured on this worker");
   const errors: string[] = [];
-  const resumed = await resumeRun(ctx, input, errors);
+  const spent: Spent = { usage: null };
+  const resumed = await resumeRun(ctx, input, errors, spent);
   if (resumed) return resumed;
   let unavailable = 0;
   for (const [index, provider] of input.providers.entries()) {
     if (index > 0) await rm(input.resultPath, { force: true });
-    const outcome = await runOne(ctx, input, provider, input.launch, errors);
-    if (outcome.kind === "ok") return { usage: usageOf(provider, outcome), provider: provider.name, sessionId: outcome.sessionId, resumed: false };
+    const outcome = await runOne(ctx, input, provider, input.launch, errors, spent);
+    spent.usage = addUsage(spent.usage, provider.name, outcome);
+    if (outcome.kind === "ok") return { usage: spent.usage, provider: provider.name, sessionId: outcome.sessionId, resumed: false };
     if (outcome.kind === "unavailable") unavailable++;
     ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
     errors.push(`${provider.name}${outcome.kind === "unavailable" ? " (unavailable)" : ""}: ${outcome.detail}`);
   }
   if (unavailable === input.providers.length) throw new ReleaseRequired(`no configured provider can run on this worker: ${errors.join(" | ")}`);
-  throw new AttemptFailure("PROVIDER", `every provider failed: ${errors.join(" | ")}`);
+  throw new AttemptFailure("PROVIDER", `every provider failed: ${errors.join(" | ")}`, { usage: spent.usage });
 }

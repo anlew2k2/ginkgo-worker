@@ -2,10 +2,12 @@
 // files, the run folder (NG5) and prompt.md. A problem of this machine that the worker cannot fix (the workflows
 // site or the server unreachable, the local disk failing) releases the run (NG4); a problem of the workflow or
 // the claim itself fails the attempt with HARNESS, since another worker would meet it too.
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { isLeaseLost, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Claim, ClaimStep } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, LeaseLost, ReleaseRequired } from "../domain/failure.ts";
+import { actionScope } from "../domain/skills.ts";
 import { findStage, type WorkflowStage, type WorkflowStep } from "../domain/workflow.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { createAttemptDirs, writeInput, type AttemptDirs } from "../services/inputs.ts";
@@ -129,11 +131,20 @@ export async function writePrompt(
   continued?: { actionsGiven: ReadonlySet<string> },
 ): Promise<void> {
   const step = claim.step;
-  const actions = step.actions.map((id) => {
+  const actions: { id: string; content: string }[] = [];
+  const skills: { id: string; scope: string; path: string; content: string }[] = [];
+  for (const id of step.actions) {
     const content = prepared.workflow.files.get(`actions/${id}.md`);
     if (content === undefined) throw new AttemptFailure("HARNESS", `action ${id} is not in workflow ${claim.run.workflow_slug}/${claim.run.workflow_version}`);
-    return { id, content };
-  });
+    const scope = actionScope(content);
+    if (scope === null) actions.push({ id, content });
+    else skills.push({ id, scope, path: join(dirs.skills, `${id}.md`), content });
+  }
+  if (skills.length > 0)
+    await locally("writing the skill files", async () => {
+      await mkdir(dirs.skills, { recursive: true, mode: 0o700 });
+      for (const skill of skills) await writeFile(skill.path, skill.content, { mode: 0o600 });
+    });
   const text = await assemblePrompt({
     stepType: step.type,
     stepId: step.step_id,
@@ -150,6 +161,7 @@ export async function writePrompt(
     isLastStage: step.stage_index === step.stage_count - 1,
     instruction: stepInstruction(step, prepared.workflow, prepared.stage),
     actions,
+    skills: skills.map(({ id, scope, path }) => ({ id, scope, path })),
     ...(continued ? { continued } : {}),
   });
   const path = continued ? dirs.promptContinued : dirs.prompt;

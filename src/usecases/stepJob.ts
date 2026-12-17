@@ -69,6 +69,16 @@ export async function readResult(dirs: Pick<AttemptDirs, "result">): Promise<Par
   }
 }
 
+/** Run `work`; an AttemptFailure it throws (an invalid result) carries the attempt's usage, so spent work is counted. */
+async function withUsage<T>(usage: Usage, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof AttemptFailure && error.usage === null) throw new AttemptFailure(error.failureCause, error.detail, { cause: error, usage });
+    throw error;
+  }
+}
+
 function toNodes(decided: Decided): Node[] | undefined {
   if (decided.outcome !== "DONE" || !decided.nodes) return undefined;
   return decided.nodes.map((n) => ({ id: n.id, content: n.content, depends_on: n.depends_on, actions: n.actions }));
@@ -175,7 +185,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       ...(continued ? { resume: { provider: continued.provider, sessionId: continued.session_id, promptPath: dirs.promptContinued } } : {}),
     });
     if (!fresh) await recordSession(ctx, claim, continued, run);
-    const result = finalize(claim, prepared, await readResult(dirs), run.usage);
+    const result = await withUsage(run.usage, async () => finalize(claim, prepared, await readResult(dirs), run.usage));
     reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });
     return result;
   } finally {

@@ -61,12 +61,13 @@ describe("provider adapters", () => {
     expect(spec.env).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/a/scratch" });
     const envelope = JSON.stringify({
       is_error: false,
-      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 },
+      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7, cache_creation_input_tokens: 3 },
       modelUsage: { "claude-x": {} },
+      total_cost_usd: 0.25,
     });
     expect(claude.parse(capture({ stdout: envelope }))).toEqual({
       kind: "ok",
-      usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7 },
+      usage: { model: "claude-x", input_tokens: 10, output_tokens: 5, cached_tokens: 7, cache_write_tokens: 3, cost_usd: 0.25 },
       sessionId: null,
     });
     expect(claude.parse(capture({ stdout: JSON.stringify({ is_error: true, result: "API Error: 500 overloaded" }) }))).toMatchObject({ kind: "error" });

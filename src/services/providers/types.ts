@@ -38,6 +38,10 @@ export interface UsageReport {
   input_tokens: number;
   output_tokens: number;
   cached_tokens: number;
+  /** Prompt-cache writes, when the provider reports them (billed above plain input). */
+  cache_write_tokens?: number;
+  /** The cost the provider itself reported, in US dollars. */
+  cost_usd?: number;
 }
 
 /**
