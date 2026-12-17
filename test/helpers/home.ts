@@ -32,7 +32,7 @@ export async function writeSettings(home: TempHome, input: SettingsInput, mode =
       token: input.token,
       name: input.name ?? "test-worker",
       workspaces: input.workspaces ?? [],
-      ...(input.maxAgents === undefined ? {} : { max_agents: input.maxAgents }),
+      max_agents: input.maxAgents ?? 2,
       providers: input.providers,
       mode: input.mode ?? "share",
     },

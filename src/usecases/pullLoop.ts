@@ -1,6 +1,6 @@
-// The pull loop (W7, NG8): up to `worker.max_agents` (1 or 2) attempts run at once, each of a different run; the
-// server keeps a run to one step at a time and answers 204 to a worker that already runs its maximum. The loop
-// claims only while a slot is free. On 204 it backs off 5 s → 15 s → 30 s with jitter; a finished attempt usually
+// The pull loop (W7, NG8): up to `worker.max_agents` attempts run at once, each of a different run. settings.yaml is
+// the only limit (the server sets none) and the server keeps a run to one step at a time. The loop claims only while
+// a slot is free. On 204 it backs off 5 s → 15 s → 30 s with jitter; a finished attempt usually
 // makes new work READY, so it resets the backoff and wakes an idle wait at once. A release (NG4) means this worker
 // cannot run agents (or has a local problem it cannot fix), and the server may hand the released run straight
 // back, so claims pause entirely until a health check passes: after 1, 5 and 15 minutes, then every 15 minutes.

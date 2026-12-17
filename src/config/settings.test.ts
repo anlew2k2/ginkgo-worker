@@ -7,7 +7,7 @@ import { changedRestartKeys, decodeSettings, fingerprint, loadSettings } from ".
 
 const valid = {
   server: { url: "http://localhost:3000/" },
-  worker: { token: "gk_w_secret-token", name: "mac", workspaces: ["~/work"], providers: ["claude", "codex"], mode: "personal" },
+  worker: { token: "gk_w_secret-token", name: "mac", workspaces: ["~/work"], max_agents: 2, providers: ["claude", "codex"], mode: "personal" },
 };
 
 let dir: string;
@@ -24,10 +24,11 @@ describe("settings", () => {
     expect(s.worker).toMatchObject({ providers: ["claude", "codex"], mode: "personal" });
   });
 
-  it("defaults mode to share, workspaces to none and max_agents to 2", () => {
-    const s = decodeSettings({ ...valid, worker: { token: "gk_w_secret-token", name: "mac", providers: ["claude"] } });
-    expect(s.worker).toMatchObject({ mode: "share", workspaces: [], max_agents: 2 });
+  it("defaults mode to share and workspaces to none, and takes max_agents only from the file, without a cap", () => {
+    const s = decodeSettings({ ...valid, worker: { token: "gk_w_secret-token", name: "mac", providers: ["claude"], max_agents: 3 } });
+    expect(s.worker).toMatchObject({ mode: "share", workspaces: [], max_agents: 3 });
     expect(decodeSettings({ ...valid, worker: { ...valid.worker, max_agents: 1 } }).worker.max_agents).toBe(1);
+    expect(decodeSettings({ ...valid, worker: { ...valid.worker, max_agents: 8 } }).worker.max_agents).toBe(8);
   });
 
   it.each([
@@ -36,7 +37,11 @@ describe("settings", () => {
     ["an unknown provider", { ...valid, worker: { ...valid.worker, providers: ["gpt"] } }, "worker.providers[0]"],
     ["a URL without scheme", { ...valid, server: { url: "localhost:3000" } }, "server.url"],
     ["the removed concurrencies key", { ...valid, worker: { ...valid.worker, concurrencies: 1 } }, "use worker.max_agents"],
-    ["max_agents above 2 (NG8)", { ...valid, worker: { ...valid.worker, max_agents: 3 } }, "worker.max_agents"],
+    [
+      "a missing max_agents (settings.yaml is its only source)",
+      { ...valid, worker: { token: "gk_w_secret-token", name: "mac", providers: ["claude"] } },
+      "worker.max_agents",
+    ],
     ["max_agents of 0", { ...valid, worker: { ...valid.worker, max_agents: 0 } }, "worker.max_agents"],
     ["a bad mode", { ...valid, worker: { ...valid.worker, mode: "team" } }, "worker.mode"],
   ])("rejects %s", (_name, value, message) => {
@@ -45,7 +50,7 @@ describe("settings", () => {
 
   it("refuses a settings file that is not mode 0600, without printing the token", async () => {
     const path = join(dir, "settings.yaml");
-    await writeFile(path, `server: {url: "http://x"}\nworker: {token: gk_w_secret-token, name: a, providers: [claude]}\n`);
+    await writeFile(path, `server: {url: "http://x"}\nworker: {token: gk_w_secret-token, name: a, max_agents: 2, providers: [claude]}\n`);
     await chmod(path, 0o644);
     const error = await loadSettings(path).then(
       () => null,

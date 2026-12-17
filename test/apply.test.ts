@@ -69,7 +69,10 @@ describe("apply", () => {
     await writeSettings(home, { url: "http://localhost:1", token: "gk_w_token-1", providers: ["fixture"] });
     const worker = await fakeWorker();
     try {
-      const running = decodeSettings({ server: { url: "http://localhost:2" }, worker: { token: "gk_w_token-1", name: "w", providers: ["fixture"] } });
+      const running = decodeSettings({
+        server: { url: "http://localhost:2" },
+        worker: { token: "gk_w_token-1", name: "w", max_agents: 2, providers: ["fixture"] },
+      });
       const paths = resolvePaths({ GINKGO_HOME: home.dir });
       await import("node:fs/promises").then((fs) => fs.mkdir(paths.data, { recursive: true }));
       await writeFile(paths.fingerprint, JSON.stringify({ pid: worker.pid, ...fingerprint(running) }));

@@ -191,7 +191,7 @@ describe("restart cleanup", () => {
 describe("health check after a release (NG4)", () => {
   it("passes once a provider is usable and the data folder takes a write, and refreshes the providers", async () => {
     const paths = resolvePaths({ GINKGO_HOME: home.dir });
-    const settings = decodeSettings({ server: { url: "http://x" }, worker: { token: "gk_w_token-1", name: "w", providers: ["fixture"] } });
+    const settings = decodeSettings({ server: { url: "http://x" }, worker: { token: "gk_w_token-1", name: "w", max_agents: 2, providers: ["fixture"] } });
     const deps = (providerEnv: Record<string, string | undefined>) => ({
       paths,
       log: silentLogger,

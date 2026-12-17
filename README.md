@@ -19,7 +19,7 @@ worker:
   token: gk_w_...          # issued by the admin
   name: my-laptop
   workspaces: [~/workspace] # folders the agent may read (it never writes there)
-  max_agents: 2              # agents at once, each on another run: 1 or 2 (default 2)
+  max_agents: 2              # required: agents at once, each on another run (at least 1, no cap elsewhere)
   providers: [claude, codex] # in fallback order
   mode: share                # personal | share
 ```

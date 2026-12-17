@@ -6,7 +6,7 @@ worker:
   token: "" # issued by the admin (e.g. gk_w_...)
   name: my-worker # display name for this worker
   workspaces: [] # folders the agent may read, e.g. [~/workspace] (it never writes there)
-  max_agents: 2 # agents at once, each on another run: 1 or 2 (default 2)
+  max_agents: 2 # required: agents at once, each on another run (at least 1; this file is the only limit)
   providers: # in fallback order: claude, codex, antigravity, cursor
     - claude
     - codex
