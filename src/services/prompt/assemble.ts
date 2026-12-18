@@ -60,6 +60,8 @@ export interface PromptContext {
   /** The workflow's step instruction, or the plan node's content. */
   instruction: string;
   actions: readonly { id: string; content: string }[];
+  /** Scoped actions (fixed skills), delivered as files the agent reads when its work falls within the scope. */
+  skills?: readonly { id: string; scope: string; path: string }[];
   /** The prompt goes on in the run's session, which was already given these actions in full. */
   continued?: { actionsGiven: ReadonlySet<string> };
 }
@@ -108,6 +110,10 @@ export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_D
         : `### ${i + 1}. ${action.id}\n\n${action.content.trim()}`,
     );
     parts.push(`## Actions\n\nDo these actions in order, as part of this step.\n\n${numbered.join("\n\n")}`);
+  }
+  if (ctx.skills && ctx.skills.length > 0) {
+    const listed = ctx.skills.map((skill) => `- \`${skill.id}\` — ${skill.scope} File: \`${skill.path}\``);
+    parts.push(`${await readTemplate(dir, "skills.md")}\n\n${listed.join("\n")}`);
   }
   return `${parts.join("\n\n")}\n`;
 }

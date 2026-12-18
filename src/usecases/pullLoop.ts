@@ -5,7 +5,8 @@
 // cannot run agents (or has a local problem it cannot fix), and the server may hand the released run straight
 // back, so claims pause entirely until a health check passes: after 1, 5 and 15 minutes, then every 15 minutes.
 // A running attempt keeps going meanwhile. A claim of a run that still has a local attempt supersedes it. On
-// shutdown the loop stops claiming and waits for its attempts to be released.
+// shutdown the loop stops claiming and waits for its attempts to be released. On drain (`ginkgo-worker drain`) it
+// stops claiming and lets its attempts finish normally, so an upgrade does not throw away the steps in progress.
 import { ApiError } from "../services/ginkgo-client/api.ts";
 import type { Claim } from "../services/ginkgo-client/decode.ts";
 import { sleep, withJitter } from "../lib/time.ts";
@@ -26,7 +27,10 @@ async function pauseUntilHealthy(ctx: WorkerContext, shutdown: AbortSignal): Pro
   const waits = ctx.timings.releaseRecheckMs;
   ctx.log.warn("worker.claims_paused", { reason: "a run was released because this worker cannot run it; claims resume after a health check passes" });
   for (let check = 0; !shutdown.aborted; check++) {
-    const wait = waits[Math.min(check, waits.length - 1)] ?? 900_000;
+    // While every provider is out of use until a reset it named, no health check can pass before that reset.
+    const names = ctx.live().providers.map((p) => p.name);
+    const cooling = ctx.cooldowns?.allCoolingUntil(names) ?? null;
+    const wait = Math.max(waits[Math.min(check, waits.length - 1)] ?? 900_000, cooling === null ? 0 : cooling - Date.now());
     ctx.log.info("worker.health_check_scheduled", { in_ms: wait, check: check + 1 });
     await sleep(wait, shutdown);
     if (shutdown.aborted) return;
@@ -48,9 +52,14 @@ interface RunningAttempt {
   done: Promise<void>;
 }
 
-export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random: () => number = Math.random): Promise<void> {
+export async function pullLoop(
+  ctx: WorkerContext,
+  shutdown: AbortSignal,
+  random: () => number = Math.random,
+  drain: AbortSignal = new AbortController().signal,
+): Promise<void> {
   const running = new Map<string, RunningAttempt>();
-  const stopped = untilAborted(shutdown);
+  const stopped = Promise.race([untilAborted(shutdown), untilAborted(drain)]);
   /** Set while claims are paused after a release (held in an object: callbacks change it). */
   const pause: { until: Promise<void> | null } = { until: null };
   let idle = 0;
@@ -62,7 +71,7 @@ export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random
     const woken = new Promise<void>((resolve) => {
       wake = resolve;
     });
-    await Promise.race([sleep(withJitter(wait, 0.2, random), shutdown), woken]);
+    await Promise.race([sleep(withJitter(wait, 0.2, random), shutdown), woken, stopped]);
     wake = noop;
   };
   const startPause = () => {
@@ -90,7 +99,7 @@ export async function pullLoop(ctx: WorkerContext, shutdown: AbortSignal, random
       await older.done;
     }
   };
-  while (!shutdown.aborted) {
+  while (!shutdown.aborted && !drain.aborted) {
     if (pause.until !== null) {
       await Promise.race([pause.until, stopped]);
       continue;

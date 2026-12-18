@@ -69,6 +69,16 @@ export async function readResult(dirs: Pick<AttemptDirs, "result">): Promise<Par
   }
 }
 
+/** Run `work`; an AttemptFailure it throws (an invalid result) carries the attempt's usage, so spent work is counted. */
+async function withUsage<T>(usage: Usage, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof AttemptFailure && error.usage === null) throw new AttemptFailure(error.failureCause, error.detail, { cause: error, usage });
+    throw error;
+  }
+}
+
 function toNodes(decided: Decided): Node[] | undefined {
   if (decided.outcome !== "DONE" || !decided.nodes) return undefined;
   return decided.nodes.map((n) => ({ id: n.id, content: n.content, depends_on: n.depends_on, actions: n.actions }));
@@ -120,7 +130,7 @@ export async function recordSession(
   ctx: Pick<WorkerContext, "paths" | "log">,
   claim: Claim,
   continued: RunSession | null,
-  run: Pick<ProviderRun, "provider" | "sessionId" | "resumed">,
+  run: Pick<ProviderRun, "provider" | "sessionId" | "resumed" | "sessionCostUsd" | "sessionTokens">,
 ): Promise<void> {
   const runId = claim.run.run_id;
   try {
@@ -130,7 +140,14 @@ export async function recordSession(
     }
     const given = run.resumed && continued ? continued.actions : [];
     const actions = [...new Set([...given, ...claim.step.actions])];
-    await writeRunSession(ctx.paths.sessions, runId, { provider: run.provider, session_id: run.sessionId, workflow_hash: claim.run.workflow_hash, actions });
+    await writeRunSession(ctx.paths.sessions, runId, {
+      provider: run.provider,
+      session_id: run.sessionId,
+      workflow_hash: claim.run.workflow_hash,
+      actions,
+      ...(run.sessionCostUsd === null ? {} : { cost_usd: run.sessionCostUsd }),
+      ...(run.sessionTokens === null ? {} : { tokens: run.sessionTokens }),
+    });
   } catch (error) {
     // Only the next step's speed depends on it: that step starts a new session.
     ctx.log.warn("session.record_failed", { attempt_id: claim.attempt_id, error });
@@ -172,10 +189,20 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       resultPath: dirs.result,
       deadline,
       signal: handle.signal,
-      ...(continued ? { resume: { provider: continued.provider, sessionId: continued.session_id, promptPath: dirs.promptContinued } } : {}),
+      ...(continued
+        ? {
+            resume: {
+              provider: continued.provider,
+              sessionId: continued.session_id,
+              promptPath: dirs.promptContinued,
+              ...(continued.cost_usd === undefined ? {} : { sessionCostUsd: continued.cost_usd }),
+              ...(continued.tokens === undefined ? {} : { sessionTokens: continued.tokens }),
+            },
+          }
+        : {}),
     });
     if (!fresh) await recordSession(ctx, claim, continued, run);
-    const result = finalize(claim, prepared, await readResult(dirs), run.usage);
+    const result = await withUsage(run.usage, async () => finalize(claim, prepared, await readResult(dirs), run.usage));
     reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });
     return result;
   } finally {

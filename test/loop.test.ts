@@ -215,7 +215,11 @@ ${BUILD}
   it("releases the run instead of failing the attempt when no provider can run (NG4)", async () => {
     engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - fail: UNAVAILABLE"), await sampleWorkflow());
     const worker = startWorker(home);
-    await until(() => engine.releases.length >= 2);
+    await until(() => engine.releases.length >= 1);
+    // The unavailable provider now cools down (default 15 minutes, no reset time named): the health checks of the
+    // test's short schedule cannot resume claims, so the run is not claimed and released again in a loop.
+    await sleep(1_500);
+    expect(engine.releases).toHaveLength(1);
     expect(await worker.stop()).toBe(0);
 
     expect(engine.completions).toEqual([]);
@@ -224,6 +228,18 @@ ${BUILD}
     // Released attempts are listed in attempts.md but never counted as failures.
     expect(engine.steps.find((s) => s.key === "intake.plan")?.attempts.every((a) => a.status === "CANCELLED")).toBe(true);
     expect(engine.status).toBe("RUNNING");
+  });
+
+  it("drains: claims nothing new and lets the running attempt finish instead of releasing it", async () => {
+    engine = new FakeEngine(STAGES, task("steps:\n  intake.plan:\n    - outcome: DONE\n      sleep_ms: 800"), await sampleWorkflow());
+    const worker = startWorker(home);
+    await until(() => engine.attempts.size === 1);
+    expect(await worker.drain()).toBe(0);
+    expect(engine.releases).toEqual([]);
+    expect(engine.completions).toHaveLength(1);
+    expect(engine.completions[0]).toMatchObject({ step: "intake.plan", body: { outcome: "DONE" } });
+    // The next step became READY but was not claimed: nothing runs and only the drained attempt completed.
+    expect(engine.attempts.size).toBe(0);
   });
 
   it("abandons an attempt the user released, and releases the running attempt at shutdown instead of failing it", async () => {

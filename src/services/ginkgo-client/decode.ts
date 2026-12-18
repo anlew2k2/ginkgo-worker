@@ -34,7 +34,7 @@ const STEP_KEY = /^[a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9.-]{0,127}$/;
 const ACTION_ID = /^[a-z][a-z0-9-]{0,47}$/;
 /** Run ids name the run folder (`data/runs/<run_id>/`), so they must be safe as one path segment. */
 const RUN_ID = /^[0-9a-fA-F-]{36}$/;
-const INPUT_REF = /^(task|transcript|attempts|plan|stages\/[a-z][a-z0-9-]{0,31}|deps\/[a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9.-]{0,127})$/;
+const INPUT_REF = /^(task|upstream|transcript|attempts|plan|stages\/[a-z][a-z0-9-]{0,31}|deps\/[a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9.-]{0,127})$/;
 
 export function decodeMeta(value: unknown): Meta {
   const r = asRecord(value, "meta");

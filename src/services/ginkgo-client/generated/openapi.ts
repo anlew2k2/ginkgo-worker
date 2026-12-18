@@ -42,6 +42,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/breakdown-guide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How an MCP/REST client should size a brief (S/M/L/XL) and whether to split it into a task DAG
+         *     with `depends_on` before create_task (FD2). Read-only; the server never splits tasks itself.
+         */
+        get: operations["getBreakdownGuide"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks": {
         parameters: {
             query?: never;
@@ -77,8 +97,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Edit content or priority while no run is active; change `workflow` only while the task has no run at all.
-         *     Otherwise 409 INVALID_STATE (K3, WF1).
+         * Edit content, priority, depends_on or size while no run is active; change `workflow` only while the task has
+         *     no run at all. Otherwise 409 INVALID_STATE (K3, WF1, FD3).
          */
         patch: operations["updateTask"];
         trace?: never;
@@ -96,7 +116,9 @@ export interface paths {
         put?: never;
         /**
          * From TODO, FAILED or CANCELLED: create a new run from scratch, pin `(workflow_slug, current, hash)` and
-         *     the limits from shared settings, and create the declared steps of the first stage (O10, O11).
+         *     the limits from shared settings (O10, O11, FD4). When every `depends_on` task has a latest run DONE, the run
+         *     opens stage 0 as RUNNING. When a dependency is FAILED or CANCELLED, the run is FAILED with DEPENDENCY_FAILED.
+         *     Otherwise the run is WAITING_FOR_DEPS (no stage yet, not claimable) until dependencies finish.
          *     DONE or an active run returns 409 INVALID_STATE. Workflow structure unavailable returns 503 WORKFLOWS_UNAVAILABLE.
          */
         post: operations["startTask"];
@@ -259,7 +281,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Claim one step (O2, O8). 204 when the worker already runs two attempts (NG8) or nothing is claimable. Otherwise,
+         * Claim one step (O2, O8). 204 when nothing is claimable; the server sets no per-worker attempt limit (NG8). Otherwise,
          *     first a run this worker holds, else a RUNNING run that no worker holds (filtered by `mode`, I3), which this
          *     worker then holds; in both cases by task priority (high > medium > low), then earlier run start. Never a step
          *     of a run that already has a RUNNING attempt (NG3); within a run, the lowest stage, then the lowest ordinal.
@@ -413,6 +435,11 @@ export interface components {
         ActionId: string;
         /** @enum {string} */
         Priority: "high" | "medium" | "low";
+        /**
+         * @description Client-recorded sizing from the breakdown guide (FD2); does not affect scheduling.
+         * @enum {string}
+         */
+        TaskSize: "S" | "M" | "L" | "XL";
         /** @enum {string} */
         WorkerMode: "personal" | "share";
         /** @enum {string} */
@@ -426,9 +453,9 @@ export interface components {
          * @description Derived from the newest run; never stored (K2).
          * @enum {string}
          */
-        TaskStatus: "TODO" | "IN_PROGRESS" | "WAITING_FOR_HITL" | "CANCELLING" | "DONE" | "FAILED" | "CANCELLED";
+        TaskStatus: "TODO" | "IN_PROGRESS" | "WAITING_FOR_HITL" | "WAITING_FOR_DEPS" | "CANCELLING" | "DONE" | "FAILED" | "CANCELLED";
         /** @enum {string} */
-        RunStatus: "RUNNING" | "WAITING_FOR_HITL" | "CANCELLING" | "DONE" | "FAILED" | "CANCELLED";
+        RunStatus: "RUNNING" | "WAITING_FOR_HITL" | "WAITING_FOR_DEPS" | "CANCELLING" | "DONE" | "FAILED" | "CANCELLED";
         /**
          * @description A stage is created RUNNING when it opens; there is no pending stage.
          * @enum {string}
@@ -454,7 +481,7 @@ export interface components {
          * @description Why a task or run is in its status. Clients render their own text.
          * @enum {string}
          */
-        ReasonCode: "WAITING_FOR_ANSWER" | "STEP_ATTEMPTS_EXHAUSTED" | "STEP_BLOCKED" | "CANCELLED_BY_USER";
+        ReasonCode: "WAITING_FOR_ANSWER" | "WAITING_FOR_DEPENDENCIES" | "STEP_ATTEMPTS_EXHAUSTED" | "STEP_BLOCKED" | "CANCELLED_BY_USER" | "DEPENDENCY_FAILED";
         /** @description `task`, `transcript`, `attempts`, `plan`, `stages/<stage_id>`, `deps/<step_key>` */
         InputRef: string;
         ErrorBody: {
@@ -469,7 +496,7 @@ export interface components {
             error: components["schemas"]["ErrorBody"];
         };
         Meta: {
-            /** @example 3.0 */
+            /** @example 3.2 */
             api_version: string;
             server_commit: string;
             /**
@@ -483,17 +510,42 @@ export interface components {
             description: string;
             current: components["schemas"]["WorkflowVersion"];
         };
+        BreakdownSizeRule: {
+            size: components["schemas"]["TaskSize"];
+            definition: string;
+            client_action: string;
+        };
+        BreakdownGuide: {
+            /** @description Guide document version; bump when sizing rules change */
+            version: string;
+            summary: string;
+            sizes: components["schemas"]["BreakdownSizeRule"][];
+            dependencies: string;
+            workflows: string;
+            content_hints: string;
+        };
         TaskCreate: {
             /** @description Markdown; the first line is the title in lists */
             content: string;
             /** @default medium */
             priority: components["schemas"]["Priority"];
             workflow: components["schemas"]["Slug"];
+            /**
+             * @description Task ids that must reach DONE before this task's run becomes RUNNING (FD3). Omit, null, or [] for none.
+             *     Same user only; no self; no cycles.
+             */
+            depends_on?: components["schemas"]["Uuid"][] | null;
+            /** @description Optional client label from get_breakdown_guide; ignored by the scheduler. */
+            size?: components["schemas"]["TaskSize"] | null;
         };
         TaskUpdate: {
             content?: string;
             priority?: components["schemas"]["Priority"];
             workflow?: components["schemas"]["Slug"];
+            /** @description Replace the dependency list while no run is active. Null or empty array clears dependencies. */
+            depends_on?: components["schemas"]["Uuid"][] | null;
+            /** @description Set or clear the optional size label while no run is active. */
+            size?: components["schemas"]["TaskSize"] | null;
         };
         Question: {
             number: number;
@@ -512,6 +564,9 @@ export interface components {
             reason: components["schemas"]["ReasonCode"] | null;
             open_questions: components["schemas"]["Question"][];
             latest_run_id: components["schemas"]["Uuid"] | null;
+            /** @description Empty when the task has no dependencies. */
+            depends_on: components["schemas"]["Uuid"][];
+            size: components["schemas"]["TaskSize"] | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -600,7 +655,18 @@ export interface components {
             model: string | null;
             input_tokens: number;
             output_tokens: number;
+            /** @description Input tokens read from the provider's prompt cache. */
             cached_tokens: number;
+            /** @description Input tokens written to the provider's prompt cache (billed above plain input); absent when the provider does not report it. */
+            cache_write_tokens?: number;
+            /** @description Cost the provider itself reported for the attempt, in US dollars; absent when it reports none. */
+            cost_usd?: number;
+            /**
+             * @description Provider processes the attempt ran (a failed resume or a fallback to the next provider adds one). Token
+             *     counts and cost are totals over all of them, so the waste of failed invocations is counted; `provider` and
+             *     `model` name the last one.
+             */
+            invocations?: number;
         };
         /**
          * @description Rules the server applies verbatim (A1, O4):
@@ -833,6 +899,27 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    getBreakdownGuide: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BreakdownGuide"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
     listTasks: {

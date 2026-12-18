@@ -7,14 +7,28 @@ export type FailureCauseName = (typeof FAILURE_CAUSES)[number];
 /** Detail sent to the server is bounded by the contract (65536); keep it readable for attempts.md. */
 export const MAX_DETAIL = 8_000;
 
+/** Usage an attempt spent before it failed, reported with the failure so failed work is still counted (API 3.3). */
+export interface SpentUsage {
+  provider: string;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  cache_write_tokens?: number;
+  cost_usd?: number;
+  invocations?: number;
+}
+
 export class AttemptFailure extends Error {
   readonly failureCause: FailureCauseName;
   readonly detail: string;
+  readonly usage: SpentUsage | null;
 
-  constructor(failureCause: FailureCauseName, detail: string, options?: { cause?: unknown }) {
-    super(`${failureCause}: ${detail}`, options);
+  constructor(failureCause: FailureCauseName, detail: string, options?: { cause?: unknown; usage?: SpentUsage | null }) {
+    super(`${failureCause}: ${detail}`, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "AttemptFailure";
     this.failureCause = failureCause;
+    this.usage = options?.usage ?? null;
     this.detail = detail.length > MAX_DETAIL ? `${detail.slice(0, MAX_DETAIL)}…` : detail;
   }
 }

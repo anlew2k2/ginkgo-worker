@@ -55,8 +55,11 @@ export function fixtureTask(script: string): string {
   return `Build the demo.\n\n\`\`\`ginkgo-fixture\n${script}\n\`\`\`\n`;
 }
 
-/** Start the worker with the fixture provider; returns a stop function resolving to its exit code. */
-export function startWorker(home: TempHome, options: { timings?: Partial<Timings>; log?: Logger } = {}): { stop: () => Promise<number> } {
+/** Start the worker with the fixture provider; returns stop (SIGTERM) and drain (SIGUSR2), each resolving to its exit code. */
+export function startWorker(
+  home: TempHome,
+  options: { timings?: Partial<Timings>; log?: Logger } = {},
+): { stop: () => Promise<number>; drain: () => Promise<number> } {
   const signals = new EventEmitter();
   const worker = startCommand({
     paths: resolvePaths({ GINKGO_HOME: home.dir }),
@@ -70,6 +73,10 @@ export function startWorker(home: TempHome, options: { timings?: Partial<Timings
   return {
     stop: () => {
       signals.emit("SIGTERM");
+      return worker;
+    },
+    drain: () => {
+      signals.emit("SIGUSR2");
       return worker;
     },
   };

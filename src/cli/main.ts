@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// ginkgo-worker: `start`, `path`, `apply` (W3). Nothing else.
+// ginkgo-worker: `start`, `path`, `apply`, `drain` (W3). Nothing else.
 import { resolvePaths } from "../config/paths.ts";
 import { createLogger } from "../lib/log.ts";
-import { applyCommand, pathCommand, startCommand, type CommandEnv } from "./commands.ts";
+import { applyCommand, drainCommand, pathCommand, startCommand, type CommandEnv } from "./commands.ts";
 import { packageVersion } from "./version.ts";
 
-const USAGE = "usage: ginkgo-worker <start|path|apply>";
+const USAGE = "usage: ginkgo-worker <start|path|apply|drain>";
 
 async function main(argv: readonly string[]): Promise<number> {
   const command = argv[0];
@@ -23,6 +23,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (command === "path") return pathCommand(env);
   if (command === "apply") return applyCommand(env);
   if (command === "start") return startCommand(env);
+  if (command === "drain") return drainCommand(env);
   env.out(USAGE);
   return 2;
 }

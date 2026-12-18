@@ -6,6 +6,20 @@ import { join } from "node:path";
 import { isRecord } from "../lib/decode.ts";
 import { readIfExists, writeAtomic } from "../lib/files.ts";
 
+export interface SessionTokens {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+}
+
+function decodeTokens(value: unknown): SessionTokens | null {
+  if (!isRecord(value)) return null;
+  const { input_tokens, output_tokens, cached_tokens } = value;
+  const counts = [input_tokens, output_tokens, cached_tokens];
+  if (!counts.every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0)) return null;
+  return { input_tokens: Number(input_tokens), output_tokens: Number(output_tokens), cached_tokens: Number(cached_tokens) };
+}
+
 export interface RunSession {
   provider: string;
   session_id: string;
@@ -13,6 +27,10 @@ export interface RunSession {
   workflow_hash: string;
   /** Ids of the actions whose full text this session was already given. */
   actions: string[];
+  /** The provider session's cost so far as it reported it, to turn the next resumed step's report into that step's cost. */
+  cost_usd?: number;
+  /** The provider session's token totals so far, for providers that report totals (Codex), likewise. */
+  tokens?: SessionTokens;
   updated_at: string;
 }
 
@@ -31,10 +49,19 @@ function decode(text: string): RunSession | null {
     return null;
   }
   if (!isRecord(value)) return null;
-  const { provider, session_id, workflow_hash, actions, updated_at } = value;
+  const { provider, session_id, workflow_hash, actions, updated_at, cost_usd } = value;
+  const tokens = decodeTokens(value.tokens);
   if (typeof provider !== "string" || typeof session_id !== "string" || typeof workflow_hash !== "string" || typeof updated_at !== "string") return null;
   if (!Array.isArray(actions) || !actions.every((a): a is string => typeof a === "string")) return null;
-  return { provider, session_id, workflow_hash, actions, updated_at };
+  return {
+    provider,
+    session_id,
+    workflow_hash,
+    actions,
+    updated_at,
+    ...(typeof cost_usd === "number" && cost_usd >= 0 ? { cost_usd } : {}),
+    ...(tokens ? { tokens } : {}),
+  };
 }
 
 /** The run's session record, or null when there is none or it cannot be read. */

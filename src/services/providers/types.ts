@@ -38,6 +38,19 @@ export interface UsageReport {
   input_tokens: number;
   output_tokens: number;
   cached_tokens: number;
+  /** Prompt-cache writes, when the provider reports them (billed above plain input). */
+  cache_write_tokens?: number;
+  /**
+   * The cost of the provider session so far as the provider reports it, in US dollars. Claude Code reports the whole
+   * session's cost on a resumed session, not the invocation's, so the worker turns it into the invocation's cost.
+   */
+  session_cost_usd?: number;
+  /**
+   * True when the token counts are the provider session's totals so far, not the invocation's: Codex reports thread
+   * totals on `turn.completed`, so a resumed invocation repeats every earlier turn. The worker subtracts the totals
+   * recorded after the session's previous step.
+   */
+  session_totals?: boolean;
 }
 
 /**
