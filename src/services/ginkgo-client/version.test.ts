@@ -17,8 +17,8 @@ describe("API version", () => {
     expect(compareApiVersion("4.0", "3.0")).toMatchObject({ ok: false });
   });
 
-  it("is API 3.3 (usage totals with cache writes, cost and invocations)", () => {
-    expect(CONTRACT_API_VERSION).toBe("3.3");
+  it("is API 3.4 (the 3.4 reads are additive; the worker sends the 3.3 fields)", () => {
+    expect(CONTRACT_API_VERSION).toBe("3.4");
     expect(compareApiVersion("2.0")).toMatchObject({ ok: false });
   });
 });
