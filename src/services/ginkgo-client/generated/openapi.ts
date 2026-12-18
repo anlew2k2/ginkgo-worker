@@ -42,6 +42,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workflows/{slug}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cached workflow_versions row. Any authenticated user may read a cached version; it is not task data.
+         *     Does not fetch the published workflow site. Do not UUID-check slug or version; validate Slug and
+         *     WorkflowVersion. Malformed slug or version answers 400. An uncached pair answers 404.
+         */
+        get: operations["getWorkflowVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/breakdown-guide": {
         parameters: {
             query?: never;
@@ -253,6 +274,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's runs across tasks, newest first by (started_at, run_id). Authenticate, then expire lapsed
+         *     leases and holds of the caller's active runs, then read. Lists carry no result_md and no step content.
+         *     Each item includes the task priority.
+         */
+        get: operations["searchRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run_id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Status history and domain events of one run after a cursor. Authorize first, then expire lapsed leases
+         *     and holds of this run, then read. Cursor t<transition_id>.e<event_id>.
+         */
+        get: operations["getRunTimeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run_id}/stages/{stage_id}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+                stage_id: components["parameters"]["StageId"];
+            };
+            cookie?: never;
+        };
+        /** Stored result of one stage. Authorize first. 404 when the stage is missing. */
+        get: operations["getStageResult"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run_id}/steps/{step_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+                step_id: components["parameters"]["StepIdPath"];
+            };
+            cookie?: never;
+        };
+        /** One step with instruction content and newest 200 attempts without result_md. Authorize first. */
+        get: operations["getStep"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/{task_id}/questions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Questions of the task, open and closed, by number. Optional run_id. With run_id, every page carries that
+         *     run's watermark.
+         */
+        get: operations["listQuestions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's workers. Nested runs and attempts only for the caller's tasks. Never token_hash. */
+        get: operations["listWorkers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings": {
         parameters: {
             query?: never;
@@ -309,6 +452,28 @@ export interface paths {
          *     worked on by this worker) are omitted. Duplicate ids count once.
          */
         post: operations["getRunStatuses"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/attempts/{attempt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attempt_id: components["parameters"]["AttemptId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * One attempt of a run whose task belongs to the caller, with result_md. Ownership is by task, never by
+         *     worker. A malformed id answers 400. Authorize first.
+         */
+        get: operations["getAttempt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -486,7 +651,7 @@ export interface components {
         InputRef: string;
         ErrorBody: {
             /** @enum {string} */
-            code: "INVALID_REQUEST" | "WORKFLOW_UNKNOWN" | "UNAUTHORIZED" | "NOT_FOUND" | "INVALID_STATE" | "LEASE_LOST" | "ATTEMPT_CLOSED" | "VERSION_CONFLICT" | "IDEMPOTENCY_CONFLICT" | "QUESTION_NOT_OPEN" | "PAYLOAD_TOO_LARGE" | "WORKFLOWS_UNAVAILABLE" | "SCHEMA_MISMATCH" | "INTERNAL";
+            code: "INVALID_REQUEST" | "WORKFLOW_UNKNOWN" | "UNAUTHORIZED" | "NOT_FOUND" | "INVALID_STATE" | "LEASE_LOST" | "ATTEMPT_CLOSED" | "VERSION_CONFLICT" | "IDEMPOTENCY_CONFLICT" | "QUESTION_NOT_OPEN" | "PAYLOAD_TOO_LARGE" | "WORKFLOWS_UNAVAILABLE" | "SCHEMA_MISMATCH" | "INTERNAL" | "NOT_IMPLEMENTED";
             message: string;
             details?: {
                 [key: string]: unknown;
@@ -550,10 +715,14 @@ export interface components {
         Question: {
             number: number;
             step_id: components["schemas"]["StepKey"];
-            /** @description result.md of the NEEDS_HUMAN attempt */
+            /** @description result.md of the NEEDS_HUMAN attempt; `""` when `body_omitted` is true (API 3.4). */
             body: string;
             /** Format: date-time */
             opened_at: string;
+            /** @description True when the caller asked for no bodies (`listTasks?include_question_bodies=false`). */
+            body_omitted: boolean;
+            /** @description UTF-8 byte length of the stored body */
+            body_bytes: number;
         };
         Task: {
             task_id: components["schemas"]["Uuid"];
@@ -571,6 +740,13 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            /**
+             * Format: date-time
+             * @description Since when the task has its status: `created_at` without a run, otherwise the time of the newest run's latest status change (protocol §14).
+             */
+            status_since: string;
+            /** @description Workflow version pinned by the newest run; null without a run. */
+            latest_run_workflow_version: components["schemas"]["WorkflowVersion"] | null;
         };
         Limits: {
             step_attempts: number;
@@ -750,6 +926,14 @@ export interface components {
             started_at: string;
             /** Format: date-time */
             finished_at: string | null;
+            /** @description Position of the attempt in its step by (started_at, attempt_id), from 1 */
+            number: number;
+            /**
+             * @description Who released the run when this attempt was cancelled by a release
+             * @enum {string|null}
+             */
+            released_by: "worker" | "user" | null;
+            release_reason: string | null;
         };
         Step: {
             step_id: components["schemas"]["StepKey"];
@@ -760,12 +944,31 @@ export interface components {
             actions: components["schemas"]["ActionId"][];
             /** @description Unsuccessful attempts counted against step_attempts */
             failed_attempts: number;
+            ordinal: number;
+            instruction_step_id: string | null;
+            /** @description The same-stage plan (PLAN) or synthesis (REPLAN) step whose completion created this step; null for DECLARED (protocol §14). */
+            origin_step_id: components["schemas"]["StepKey"] | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description The newest DONE or NO_OP attempt of the step, or null. */
+            result_attempt_id: components["schemas"]["Uuid"] | null;
         };
         Stage: {
             stage_id: string;
             index: number;
             status: components["schemas"]["StageStatus"];
             steps: components["schemas"]["Step"][];
+            /** Format: date-time */
+            opened_at: string;
+            /** Format: date-time */
+            closed_at: string | null;
+            /**
+             * @description `synthesis` for PASS or NO_OP, `blocked_report` for FAILED with a stored report, otherwise `none` (protocol §14).
+             * @enum {string}
+             */
+            result_kind: "synthesis" | "blocked_report" | "none";
         };
         RunDetail: components["schemas"]["Run"] & {
             /** @description The stage whose synthesis ended the run early with `finish_run`; null otherwise. */
@@ -774,6 +977,12 @@ export interface components {
             stages: components["schemas"]["Stage"][];
             attempts: components["schemas"]["Attempt"][];
             open_questions: components["schemas"]["Question"][];
+            /**
+             * Format: date-time
+             * @description Database time of the read
+             */
+            as_of: string;
+            watermark: components["schemas"]["Watermark"];
         };
         RunResult: {
             run_id: components["schemas"]["Uuid"];
@@ -783,6 +992,151 @@ export interface components {
              *     report (result_md) of the BLOCKED attempt (NG11). Null before any stage closed with a result.
              */
             result_md: string | null;
+        };
+        BigintId: string;
+        Watermark: {
+            transition_id: components["schemas"]["BigintId"];
+            event_id: components["schemas"]["BigintId"];
+        };
+        RunListItem: components["schemas"]["Run"] & {
+            /** @description First line of the task content, truncated to 200 characters. */
+            task_title: string;
+            task_status: components["schemas"]["TaskStatus"];
+            priority: components["schemas"]["Priority"];
+            /** Format: date-time */
+            status_since: string;
+            current_stage_id: string | null;
+            open_question_count: number;
+            ready_step_count: number;
+            /** Format: date-time */
+            ready_since: string | null;
+            /** Format: date-time */
+            hold_expires_at: string | null;
+            /** Format: date-time */
+            worker_last_seen_at: string | null;
+            running_attempt: null | {
+                attempt_id: components["schemas"]["Uuid"];
+                step_id: components["schemas"]["StepKey"];
+                /** Format: date-time */
+                started_at: string;
+                /** Format: date-time */
+                lease_expires_at: string;
+            };
+        };
+        Transition: {
+            transition_id: components["schemas"]["BigintId"];
+            /** @enum {string} */
+            entity_kind: "run" | "stage" | "step" | "attempt";
+            entity_id: string;
+            from_status: string | null;
+            to_status: string;
+            cause: string | null;
+            /** Format: date-time */
+            at: string;
+        };
+        /**
+         * @description Projection of a stored event. RUN_RELEASED payload `by` maps to `released_by`. Copy `attempt_id`,
+         *     `step_id`, `worker_name`, `reason` and `finished_early_at_stage` when the payload has them; otherwise null.
+         */
+        RunEvent: {
+            event_id: components["schemas"]["BigintId"];
+            /** @enum {string} */
+            kind: "QUESTION_OPENED" | "RUN_DONE" | "RUN_FAILED" | "RUN_CANCELLED" | "LEASE_LOST" | "RUN_RELEASED";
+            /** Format: date-time */
+            created_at: string;
+            summary: string | null;
+            finished_early_at_stage: string | null;
+            attempt_id: components["schemas"]["Uuid"] | null;
+            step_id: components["schemas"]["StepKey"] | null;
+            /** @enum {string|null} */
+            released_by: "lease" | "hitl" | "worker" | "user" | null;
+            worker_name: string | null;
+            reason: string | null;
+        };
+        RunTimeline: {
+            run_id: components["schemas"]["Uuid"];
+            run_status: components["schemas"]["RunStatus"];
+            /** Format: date-time */
+            as_of: string;
+            watermark: components["schemas"]["Watermark"];
+            transitions: components["schemas"]["Transition"][];
+            events: components["schemas"]["RunEvent"][];
+            next_cursor: string;
+            complete: boolean;
+        };
+        StageResult: {
+            run_id: components["schemas"]["Uuid"];
+            stage_id: string;
+            status: components["schemas"]["StageStatus"];
+            /** Format: date-time */
+            opened_at: string;
+            /** Format: date-time */
+            closed_at: string | null;
+            /** @enum {string} */
+            result_kind: "synthesis" | "blocked_report" | "none";
+            result_md: string | null;
+        };
+        StepDetail: components["schemas"]["Step"] & {
+            run_id: components["schemas"]["Uuid"];
+            stage_id: string;
+            content: string | null;
+            attempts: components["schemas"]["Attempt"][];
+            attempts_total: number;
+        };
+        AttemptDetail: components["schemas"]["Attempt"] & {
+            run_id: components["schemas"]["Uuid"];
+            result_md: string | null;
+        };
+        QuestionRecord: {
+            number: number;
+            run_id: components["schemas"]["Uuid"];
+            step_id: components["schemas"]["StepKey"];
+            attempt_id: components["schemas"]["Uuid"];
+            body: string;
+            /** Format: date-time */
+            opened_at: string;
+            answer: string | null;
+            /** Format: date-time */
+            answered_at: string | null;
+            /** Format: date-time */
+            closed_at: string | null;
+        };
+        WorkerSummary: {
+            worker_id: components["schemas"]["Uuid"];
+            name: string;
+            /** Format: date-time */
+            last_seen_at: string | null;
+            last_version: string | null;
+            /** Format: date-time */
+            created_at: string;
+            held_runs: {
+                run_id: components["schemas"]["Uuid"];
+                task_id: components["schemas"]["Uuid"];
+                /** Format: date-time */
+                hold_expires_at: string | null;
+            }[];
+            held_run_count: number;
+            running_attempt_count: number;
+            running_attempts: {
+                attempt_id: components["schemas"]["Uuid"];
+                run_id: components["schemas"]["Uuid"];
+                step_id: components["schemas"]["StepKey"];
+                /** Format: date-time */
+                started_at: string;
+                /** Format: date-time */
+                lease_expires_at: string;
+            }[];
+            foreign_held_run_count: number;
+            foreign_running_attempt_count: number;
+        };
+        WorkflowVersionDetail: {
+            slug: components["schemas"]["Slug"];
+            version: components["schemas"]["WorkflowVersion"];
+            hash: components["schemas"]["WorkflowHash"];
+            description: string;
+            index: {
+                [key: string]: unknown;
+            };
         };
     };
     responses: {
@@ -840,6 +1194,24 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description INTERNAL, an unexpected error. The body never echoes SQL, tokens or request bodies. */
+        Internal: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description NOT_IMPLEMENTED, an API 3.4 operation whose handler is not built yet. Answered only after authentication, path validation and ownership of the main id; the operation's 200 shape is final. */
+        NotImplemented: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
     };
     parameters: {
         TaskId: components["schemas"]["Uuid"];
@@ -850,6 +1222,8 @@ export interface components {
         IdempotencyKey: string;
         /** @description Replaying a key with the same body returns the first response; a different body returns 409 IDEMPOTENCY_CONFLICT. */
         IdempotencyKeyRequired: string;
+        StageId: string;
+        StepIdPath: components["schemas"]["StepKey"];
     };
     requestBodies: never;
     headers: never;
@@ -901,6 +1275,35 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    getWorkflowVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: components["schemas"]["Slug"];
+                version: components["schemas"]["WorkflowVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowVersionDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getBreakdownGuide: {
         parameters: {
             query?: never;
@@ -928,6 +1331,15 @@ export interface operations {
                 status?: components["schemas"]["TaskStatus"];
                 limit?: number;
                 cursor?: string;
+                /**
+                 * @description Comma-separated task UUIDs, at most 32. Empty, more than 32, or a malformed id answers 400.
+                 *     Unknown or foreign ids are omitted from the reply.
+                 */
+                task_ids?: string;
+                depends_on?: components["schemas"]["Uuid"];
+                /** @description Tasks whose updated_at is strictly later. An updateTask not yet committed when a reply's as_of was taken can carry an earlier updated_at, so poll with updated_after = the previous as_of minus an overlap (ginkgo-web uses 60 s) and merge replies by task_id. */
+                updated_after?: string;
+                include_question_bodies?: boolean;
             };
             header?: never;
             path?: never;
@@ -944,6 +1356,11 @@ export interface operations {
                     "application/json": {
                         tasks: components["schemas"]["Task"][];
                         next_cursor: string | null;
+                        /**
+                         * Format: date-time
+                         * @description Database time of the read
+                         */
+                        as_of: string;
                     };
                 };
             };
@@ -1242,6 +1659,198 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    searchRuns: {
+        parameters: {
+            query?: {
+                status?: string;
+                workflow?: components["schemas"]["Slug"];
+                workflow_version?: components["schemas"]["WorkflowVersion"];
+                started_after?: string;
+                started_before?: string;
+                latest_only?: boolean;
+                status_changed_after?: string;
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        runs: components["schemas"]["RunListItem"][];
+                        next_cursor: string | null;
+                        /** Format: date-time */
+                        as_of: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRunTimeline: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTimeline"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getStageResult: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+                stage_id: components["parameters"]["StageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getStep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+                step_id: components["parameters"]["StepIdPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listQuestions: {
+        parameters: {
+            query?: {
+                run_id?: components["schemas"]["Uuid"];
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                task_id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        questions: components["schemas"]["QuestionRecord"][];
+                        next_cursor: string | null;
+                        watermark: components["schemas"]["Watermark"] | null;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listWorkers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        workers: components["schemas"]["WorkerSummary"][];
+                        truncated: boolean;
+                        /** Format: date-time */
+                        as_of: string;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getSettings: {
         parameters: {
             query?: never;
@@ -1357,6 +1966,34 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getAttempt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attempt_id: components["parameters"]["AttemptId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttemptDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            501: components["responses"]["NotImplemented"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getAttemptInput: {
