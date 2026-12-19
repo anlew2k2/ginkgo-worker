@@ -6,6 +6,7 @@
 // Stop escalation: SIGTERM to the group, grace, SIGKILL to the group, confirm the group is empty. Members that
 // outlive a leader that exited on its own are stopped the same way before the run is reported.
 import { spawn, type ChildProcess } from "node:child_process";
+import { errnoCode } from "../../lib/decode.ts";
 import { Bounded } from "./bounded.ts";
 import { stopGroup, type GroupExit } from "./groupControl.ts";
 import { removeEntry, writeEntry } from "./journal.ts";
@@ -53,6 +54,8 @@ type Exit = { code: number | null; signal: string | null };
 
 const GATE = 'IFS= read -r line || exit 97; [ "$line" = go ] || exit 97; command -v "$0" >/dev/null 2>&1 || exit 127; exec "$0" "$@" </dev/null';
 const GATE_REFUSED = 97;
+/** Synchronous spawn errors that mean this machine cannot start a process now (permissions, limits, resources). */
+const MACHINE_SPAWN_ERRORS: ReadonlySet<string> = new Set(["EPERM", "EACCES", "EAGAIN", "EMFILE", "ENFILE", "ENOMEM", "ENOENT", "ENOSPC"]);
 const NOT_FOUND = 127;
 /** How long to keep reading pipes after the group is gone. */
 const DRAIN_MS = 2_000;
@@ -101,8 +104,10 @@ export async function runSupervised(spec: SupervisedSpec, options: SupervisorOpt
       stdio: ["pipe", "pipe", "pipe"],
     });
   } catch (error) {
-    // Node throws some spawn errors synchronously (EPERM, for example) instead of emitting them: nothing ran, so
-    // this is a spawn failure like an asynchronous one, never a worker error.
+    // Node throws some spawn errors synchronously (EPERM, for example) instead of emitting them: nothing ran, so a
+    // refusal of this machine is a spawn failure like an asynchronous one. Anything else (an invalid argument, E2BIG)
+    // is the worker's own error and stays one.
+    if (!MACHINE_SPAWN_ERRORS.has(errnoCode(error) ?? "")) throw error;
     return emptyCapture(`spawn failed: ${error instanceof Error ? error.message : String(error)}`, startedAt);
   }
   const stdout = new Bounded(options.stdoutCap);
