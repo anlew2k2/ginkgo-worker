@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, TransportError } from "../src/services/ginkgo-client/api.ts";
 import type { Heartbeat as HeartbeatBody } from "../src/services/ginkgo-client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired } from "../src/domain/failure.ts";
@@ -193,31 +193,96 @@ describe("sending a release", () => {
 
 describe("fencing and secret hygiene (R-20)", () => {
   it("AC1: with failing heartbeats, stops the provider at lease minus two heartbeat intervals, before the lease could lapse", async () => {
-    const controller = new AbortController();
-    const timings = { ...DEFAULT_TIMINGS, heartbeatMs: 50, leaseMs: 600 };
-    const started = Date.now();
-    let beats = 0;
-    const hb = startHeartbeat(
-      {
-        api: {
-          heartbeat: async () => {
-            // The first beat succeeds; every later one fails as if the server were unreachable.
-            if (++beats === 1) return { lease_expires_at: "x", cancel_requested: false };
-            throw new TransportError("down");
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const timings = { ...DEFAULT_TIMINGS, heartbeatMs: 50, leaseMs: 600 };
+      let beats = 0;
+      const hb = startHeartbeat(
+        {
+          api: {
+            heartbeat: async () => {
+              // The first beat (sent at 50 ms) succeeds; every later one fails as if the server were unreachable.
+              if (++beats === 1) return { lease_expires_at: "x", cancel_requested: false };
+              throw new TransportError("down");
+            },
           },
+          timings,
+          log: silentLogger,
         },
-        timings,
-        log: silentLogger,
-      },
-      "a1",
-      controller,
-    );
-    const abortedAt = await new Promise<number>((resolve) => controller.signal.addEventListener("abort", () => resolve(Date.now()), { once: true }));
-    hb.stop();
-    expect(controller.signal.reason).toBeInstanceOf(LeaseLost);
-    // Last success was sent at ~50 ms: stop at ~50 + 600 - 2 × 50 = 550 ms, well before the lease (~650 ms).
-    expect(abortedAt - started).toBeGreaterThanOrEqual(500);
-    expect(abortedAt - started).toBeLessThan(50 + timings.leaseMs - timings.heartbeatMs);
+        "a1",
+        controller,
+      );
+      // Stop at 50 + 600 - 2 × 50 = 550 ms, before the lease of the last success (650 ms) could lapse.
+      await vi.advanceTimersByTimeAsync(549);
+      expect(controller.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(controller.signal.reason).toBeInstanceOf(LeaseLost);
+      hb.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2: arms the fence from the latest successful send, also when an older beat answers last", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const ok = { lease_expires_at: "x", cancel_requested: false };
+      const first: { answer?: (value: HeartbeatBody) => void } = {};
+      let beats = 0;
+      const hb = startHeartbeat(
+        {
+          api: {
+            heartbeat: () => {
+              beats++;
+              if (beats === 1) return new Promise<HeartbeatBody>((resolve) => (first.answer = resolve));
+              if (beats === 2) return Promise.resolve(ok);
+              return Promise.reject(new TransportError("down"));
+            },
+          },
+          timings: { ...DEFAULT_TIMINGS, heartbeatMs: 10, leaseMs: 100 },
+          log: silentLogger,
+        },
+        "a1",
+        controller,
+      );
+      // Beat 1 is sent at 10 ms and answers at 30 ms; beat 2, sent at 20 ms, answered at once. Fence: 80 ms after 20 ms.
+      await vi.advanceTimersByTimeAsync(30);
+      first.answer?.(ok);
+      await vi.advanceTimersByTimeAsync(65);
+      expect(controller.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(controller.signal.reason).toBeInstanceOf(LeaseLost);
+      hb.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("S2: a beat still in flight when the heartbeat stopped does not re-arm the fence", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const pending: { answer?: (value: HeartbeatBody) => void } = {};
+      const hb = startHeartbeat(
+        {
+          api: { heartbeat: () => new Promise<HeartbeatBody>((resolve) => (pending.answer = resolve)) },
+          timings: { ...DEFAULT_TIMINGS, heartbeatMs: 10, leaseMs: 100 },
+          log: silentLogger,
+        },
+        "a1",
+        controller,
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      hb.stop();
+      pending.answer?.({ lease_expires_at: "x", cancel_requested: false });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(controller.signal.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("AC2: redacts tokens in failure details and release reasons sent to the server", async () => {

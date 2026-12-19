@@ -59,18 +59,25 @@ export function startHeartbeat(
     ctx.log.warn("heartbeat.fenced", { attempt_id: attemptId, reason: `no heartbeat succeeded for ${fence} ms; stopping before the lease can lapse` });
     controller.abort(new LeaseLost());
   };
-  let fenceTimer = setTimeout(onFence, fence);
+  // Timers never keep the process alive on their own: a drain or shutdown exits once the attempts ended.
+  const arm = (ms: number) => setTimeout(onFence, ms).unref();
+  let fenceTimer = arm(fence);
   let lastOkSentAt = Date.now();
+  let stopped = false;
   const beat = async (): Promise<void> => {
     // The server extends the lease when it receives the heartbeat, not before it was sent: count from the send.
     const sentAt = Date.now();
     try {
       const result = await ctx.api.heartbeat(attemptId);
+      // A beat still in flight when the heartbeat stopped must not re-arm the fence (S2).
+      if (stopped) return;
       lastOkSentAt = Math.max(lastOkSentAt, sentAt);
       clearTimeout(fenceTimer);
-      fenceTimer = setTimeout(onFence, Math.max(0, sentAt + fence - Date.now()));
+      // From the latest successful send, not this beat's own (an older beat can answer last).
+      fenceTimer = arm(Math.max(0, lastOkSentAt + fence - Date.now()));
       if (result.cancel_requested) controller.abort(new CancelRequested());
     } catch (error) {
+      if (stopped) return;
       if (isHeartbeatRefused(error)) {
         controller.abort(new LeaseLost({ cause: error }));
         return;
@@ -78,9 +85,10 @@ export function startHeartbeat(
       ctx.log.warn("heartbeat.failed", { attempt_id: attemptId, error });
     }
   };
-  const timer = setInterval(() => void beat(), ctx.timings.heartbeatMs);
+  const timer = setInterval(() => void beat(), ctx.timings.heartbeatMs).unref();
   return {
     stop: () => {
+      stopped = true;
       clearInterval(timer);
       clearTimeout(fenceTimer);
     },
