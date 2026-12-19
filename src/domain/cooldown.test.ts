@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Cooldowns, DEFAULT_COOLDOWN_MS, parseResetTime } from "./cooldown.ts";
+import { Cooldowns, DEFAULT_COOLDOWN_MS, MAX_BACKOFF_MS, parseResetTime } from "./cooldown.ts";
 
 const now = new Date(2026, 11, 17, 23, 30, 0);
 
@@ -37,6 +37,31 @@ describe("Cooldowns", () => {
     expect(cooldowns.allCoolingUntil(["claude", "codex"], nowMs)).toBe(nowMs + DEFAULT_COOLDOWN_MS);
     expect(cooldowns.allCoolingUntil(["claude", "cursor"], nowMs)).toBeNull();
     expect(cooldowns.until("codex", nowMs + DEFAULT_COOLDOWN_MS)).toBeNull();
+  });
+
+  it("doubles the wait without a named reset after each cooldown that ended, up to two hours, until the provider succeeds", () => {
+    const cooldowns = new Cooldowns();
+    const out = "You're out of usage. Switch to Auto";
+    let t = now.getTime();
+    const waits: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const until = cooldowns.mark("cursor", out, t);
+      waits.push(until - t);
+      t = until + 1;
+    }
+    expect(waits).toEqual([DEFAULT_COOLDOWN_MS, 2 * DEFAULT_COOLDOWN_MS, 4 * DEFAULT_COOLDOWN_MS, MAX_BACKOFF_MS, MAX_BACKOFF_MS]);
+    cooldowns.succeeded("cursor");
+    expect(cooldowns.mark("cursor", out, t) - t).toBe(DEFAULT_COOLDOWN_MS);
+  });
+
+  it("does not add to the backoff when attempts launched at the same time answer unavailable together", () => {
+    const cooldowns = new Cooldowns();
+    const t = now.getTime();
+    expect(cooldowns.mark("cursor", "out of usage", t) - t).toBe(DEFAULT_COOLDOWN_MS);
+    expect(cooldowns.mark("cursor", "out of usage", t + 200) - (t + 200)).toBe(DEFAULT_COOLDOWN_MS);
+    // The next cooldown after this one ended is the second strike, not the third.
+    const later = t + DEFAULT_COOLDOWN_MS + 1_000;
+    expect(cooldowns.mark("cursor", "out of usage", later) - later).toBe(2 * DEFAULT_COOLDOWN_MS);
   });
 
   it("restores a saved cooldown that has not ended, and ignores one that ended or lies too far ahead", () => {

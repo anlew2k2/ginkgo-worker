@@ -188,6 +188,7 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
   spent.usage = addUsage(spent.usage, provider.name, invocationTokens(outcome, resume), invocationCost(outcome, resume));
   await coolDown(ctx, provider, outcome);
   if (outcome.kind === "unavailable") unavailable.add(provider.name);
+  if (outcome.kind === "ok") ctx.cooldowns?.succeeded(provider.name);
   if (outcome.kind === "ok")
     return {
       usage: spent.usage,
@@ -238,6 +239,7 @@ export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<P
     const invocation = await runOne(ctx, input, provider, await launchFor(input, spent), errors, spent);
     const outcome = invocation.outcome;
     spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, null));
+    if (outcome.kind === "ok") ctx.cooldowns?.succeeded(provider.name);
     if (outcome.kind === "ok")
       return {
         usage: spent.usage,

@@ -39,6 +39,7 @@ credentials; an isolated tier (separate OS user or container, no push credential
 ## Upgrade notes
 
 - **`settings.yaml` reloads when it changes.** An edit takes effect within 30 s without `apply`. An edit that is not valid yet (saved half-way) is refused and logged; the running settings stay until the next valid save.
+- **Cooldowns back off.** A provider that answers unavailable without naming a reset time now waits 15, 30, 60, then 120 minutes on each further answer after its cooldown ended, until it succeeds once (it was always 15 minutes). A cooldown that names its reset is unchanged.
 - **`worker.models`** is new and optional: a model per provider, passed as `--model` (for example `cursor: auto` when Cursor's premium usage is exhausted but Auto still runs). The attempt's `provider.start` log names it. Not added to existing files; remove it before rolling back.
 - **`worker.env_unset`** is new and optional; it is not added to existing files. A worker older than this version refuses a `settings.yaml` that has it, so remove the key before rolling back.
 
