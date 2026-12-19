@@ -11,6 +11,8 @@ export interface AttemptDirs {
   prompt: string;
   /** The shorter prompt for a step that goes on in the run's session (API 3.2). */
   promptContinued: string;
+  /** The prompt for a new session that takes over after a failed one in the same attempt (R-3). */
+  promptTakeover: string;
   result: string;
   /** The step's scoped actions (fixed skills), one file each, read by the agent when its work is in scope. */
   skills: string;
@@ -24,6 +26,7 @@ export function attemptDirs(attemptsRoot: string, attemptId: string): AttemptDir
     scratch: join(root, "scratch"),
     prompt: join(root, "prompt.md"),
     promptContinued: join(root, "prompt-continued.md"),
+    promptTakeover: join(root, "prompt-takeover.md"),
     result: join(root, "result.md"),
     skills: join(root, "skills"),
   };

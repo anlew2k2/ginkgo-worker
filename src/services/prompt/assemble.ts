@@ -1,7 +1,8 @@
 // prompt.md assembly (workflows.md §Ghép prompt): the locked prompts of this package (prompts/), then the step
 // instruction from the workflow (or the plan node's content), then `## Actions` numbered in declared order. A
 // prompt that continues the run's session (API 3.2) adds continued.md after the boundaries and names, without repeating them, the
-// actions that session was already given.
+// actions that session was already given. A prompt for a session that takes over from one that failed earlier in
+// the same attempt adds takeover.md after the working folder rules (R-3).
 // `{{name}}` placeholders exist only in prompts/ and only with KNOWN_PLACEHOLDERS; workflow text is never filled.
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -24,6 +25,7 @@ export const KNOWN_PLACEHOLDERS = [
   "replans_left",
   "max_plan_steps",
   "delivery_rule",
+  "takeover_list",
 ] as const;
 export type Placeholder = (typeof KNOWN_PLACEHOLDERS)[number];
 
@@ -64,6 +66,39 @@ export interface PromptContext {
   skills?: readonly { id: string; scope: string; path: string }[];
   /** The prompt goes on in the run's session, which was already given these actions in full. */
   continued?: { actionsGiven: ReadonlySet<string> };
+  /** Sessions that ran earlier in this attempt and failed; the agent taking over checks what they left (R-3). */
+  takeover?: readonly TakeoverFailure[];
+}
+
+/** A provider session that ran in the run folder earlier in the attempt and failed. */
+export interface TakeoverFailure {
+  provider: string;
+  /** True when it went on in the run's earlier session. */
+  resumed: boolean;
+  durationMs: number;
+  /** The provider's error summary. */
+  detail: string;
+}
+
+/** "45 s", "3 min 12 s", "1 h 5 min". */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ${seconds % 60} s`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+const MAX_TAKEOVER_DETAIL = 300;
+
+function takeoverList(failures: readonly TakeoverFailure[]): string {
+  return failures
+    .map((f) => {
+      const detail = f.detail.replace(/\s+/g, " ").trim();
+      const short = detail.length > MAX_TAKEOVER_DETAIL ? `${detail.slice(0, MAX_TAKEOVER_DETAIL)}…` : detail;
+      return `- \`${f.provider}\`${f.resumed ? " (resumed session)" : ""} ran for ${formatDuration(f.durationMs)} and failed: ${short || "no error text"}`;
+    })
+    .join("\n");
 }
 
 async function readTemplate(dir: string, name: string): Promise<string> {
@@ -96,10 +131,12 @@ export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_D
   values.moved_note = ctx.movedFromAnotherWorker ? ` ${await fragment(dir, "workdir-moved.md", values)}` : "";
   if (ctx.stepType === "synthesis")
     values.delivery_rule = await fragment(dir, ctx.isLastStage ? "synthesis/last-stage.md" : "synthesis/not-last-stage.md", values);
+  if (ctx.takeover && ctx.takeover.length > 0) values.takeover_list = takeoverList(ctx.takeover);
   const parts: string[] = [];
   for (const name of ["boundaries.md", "workdir.md", "inputs.md", "output.md", `types/${ctx.stepType}.md`]) {
     parts.push(await fragment(dir, name, values));
     if (name === "boundaries.md" && ctx.continued) parts.push(await readTemplate(dir, "continued.md"));
+    if (name === "workdir.md" && values.takeover_list !== undefined) parts.push(await fragment(dir, "takeover.md", values));
   }
   parts.push(`## Instruction\n\n${ctx.instruction.trim()}`);
   if (ctx.actions.length > 0) {

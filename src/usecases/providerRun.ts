@@ -3,10 +3,12 @@
 // session to continue, a new session per provider, in `worker.providers` order, all in the run folder. A provider failure moves on to the next usable provider; when every provider failed the attempt is
 // FAILED/PROVIDER, except when none of them could run at all (not installed, no login, quota exhausted): then
 // the worker cannot do the run and releases it (NG4). The step timeout covers the whole attempt: FAILED/TIMEOUT.
-// Cancel, lease loss and shutdown stop the group and surface as the signal's reason.
+// Cancel, lease loss and shutdown stop the group and surface as the signal's reason. A new session that takes over
+// from one that worked in the run folder and failed gets the takeover prompt, which names the failed session (R-3).
 import { rm } from "node:fs/promises";
 import type { Usage } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, ReleaseRequired } from "../domain/failure.ts";
+import type { TakeoverFailure } from "../services/prompt/assemble.ts";
 import type { LaunchInput, ProviderAdapter, ProviderOutcome, UsageReport } from "../services/providers/types.ts";
 import { saveCooldowns } from "../services/cooldownStore.ts";
 import type { SessionTokens } from "../services/runSession.ts";
@@ -22,6 +24,11 @@ export interface ProviderRunInput {
   signal: AbortSignal;
   /** The run's session to go on in, with the prompt written for it and the session's cost before this step, if known. */
   resume?: { provider: string; sessionId: string; promptPath: string } & SessionBaseline;
+  /**
+   * Write the prompt for a session that takes over after sessions that ran in the run folder and failed earlier in
+   * this attempt (R-3); returns its path. Without it, the takeover gets the step's prompt unchanged.
+   */
+  takeoverPrompt?: (failures: readonly TakeoverFailure[]) => Promise<string>;
 }
 
 /** What the run's session had spent before this step, as last reported, to turn session totals into the step's own. */
@@ -45,6 +52,13 @@ export interface ProviderRun {
 
 type Ctx = Pick<WorkerContext, "paths" | "timings" | "log" | "cooldowns">;
 
+/** One invocation's outcome, how long it ran and whether its process started at all. */
+interface Invocation {
+  outcome: ProviderOutcome;
+  durationMs: number;
+  started: boolean;
+}
+
 async function runOne(
   ctx: Ctx,
   input: ProviderRunInput,
@@ -52,7 +66,7 @@ async function runOne(
   launch: LaunchInput,
   errors: readonly string[],
   spent: Spent,
-): Promise<ProviderOutcome> {
+): Promise<Invocation> {
   const remaining = input.deadline - Date.now();
   if (remaining <= 0)
     throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`, {
@@ -73,7 +87,18 @@ async function runOne(
   if (capture.stopped === "aborted") throw input.signal.reason;
   if (capture.stopped === "timeout")
     throw new AttemptFailure("TIMEOUT", `provider ${provider.name} did not finish within step_timeout_minutes`, { usage: spent.usage });
-  return provider.parse(capture);
+  return { outcome: provider.parse(capture), durationMs: capture.durationMs, started: capture.spawnError === null };
+}
+
+/**
+ * A failed invocation that worked in the run folder, which whoever takes over must check: its process started, and
+ * it failed as an ordinary error, or it hit its quota after it had produced output. Null otherwise.
+ */
+function takeoverFailure(provider: ProviderAdapter, invocation: Invocation, resumed: boolean): TakeoverFailure | null {
+  const { outcome } = invocation;
+  if (!invocation.started || outcome.kind === "ok") return null;
+  if (outcome.kind === "unavailable" && (outcome.usage?.output_tokens ?? 0) === 0) return null;
+  return { provider: provider.name, resumed, durationMs: invocation.durationMs, detail: outcome.detail };
 }
 
 /**
@@ -132,9 +157,10 @@ function sessionTokensOf(outcome: ProviderOutcome): SessionTokens | null {
   return { input_tokens: report.input_tokens, output_tokens: report.output_tokens, cached_tokens: report.cached_tokens };
 }
 
-/** Usage spent by the attempt's provider invocations so far. */
+/** Usage spent by the attempt's provider invocations so far, and the failed ones that worked in the run folder. */
 interface Spent {
   usage: Usage | null;
+  ranAndFailed: TakeoverFailure[];
 }
 
 /**
@@ -149,7 +175,8 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
     ctx.log.info("session.not_resumed", { attempt_id: input.attemptId, provider: resume.provider, reason: "provider not usable on this worker" });
     return null;
   }
-  const outcome = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors, spent);
+  const invocation = await runOne(ctx, input, provider, { ...input.launch, promptPath: resume.promptPath, resumeSessionId: resume.sessionId }, errors, spent);
+  const outcome = invocation.outcome;
   spent.usage = addUsage(spent.usage, provider.name, invocationTokens(outcome, resume), invocationCost(outcome, resume));
   await coolDown(ctx, provider, outcome);
   if (outcome.kind === "unavailable") unavailable.add(provider.name);
@@ -163,6 +190,8 @@ async function resumeRun(ctx: Ctx, input: ProviderRunInput, errors: string[], sp
       sessionTokens: sessionTokensOf(outcome),
     };
   ctx.log.warn("session.resume_failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
+  const ran = takeoverFailure(provider, invocation, true);
+  if (ran) spent.ranAndFailed.push(ran);
   errors.push(`${provider.name} (resumed session): ${outcome.detail}`);
   await rm(input.resultPath, { force: true });
   return null;
@@ -176,13 +205,19 @@ async function coolDown(ctx: Ctx, provider: ProviderAdapter, outcome: ProviderOu
   await saveCooldowns(ctx.paths.cooldowns, ctx.cooldowns).catch((error: unknown) => ctx.log.warn("cooldowns.save_failed", { error }));
 }
 
+/** The launch of a new session: after sessions that worked in the run folder and failed, with the takeover prompt. */
+async function launchFor(input: ProviderRunInput, spent: Spent): Promise<LaunchInput> {
+  if (spent.ranAndFailed.length === 0 || !input.takeoverPrompt) return input.launch;
+  return { ...input.launch, promptPath: await input.takeoverPrompt(spent.ranAndFailed) };
+}
+
 export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<ProviderRun> {
   if (input.providers.length === 0) throw new ReleaseRequired("no usable provider is configured on this worker");
   const cooling = ctx.cooldowns?.allCoolingUntil(input.providers.map((p) => p.name)) ?? null;
   if (cooling !== null) throw new ReleaseRequired(`every configured provider is out of use until ${new Date(cooling).toISOString()} (quota or usage limit)`);
   const usable = (p: ProviderAdapter) => (ctx.cooldowns?.until(p.name) ?? null) === null;
   const errors: string[] = [];
-  const spent: Spent = { usage: null };
+  const spent: Spent = { usage: null, ranAndFailed: [] };
   const unavailableNow = new Set<string>();
   // A cooling provider is left out, so its session is not resumed either.
   const resumed = await resumeRun(ctx, { ...input, providers: input.providers.filter(usable) }, errors, spent, unavailableNow);
@@ -192,7 +227,8 @@ export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<P
   let unavailable = input.providers.length - providers.length;
   for (const [index, provider] of providers.entries()) {
     if (index > 0) await rm(input.resultPath, { force: true });
-    const outcome = await runOne(ctx, input, provider, input.launch, errors, spent);
+    const invocation = await runOne(ctx, input, provider, await launchFor(input, spent), errors, spent);
+    const outcome = invocation.outcome;
     spent.usage = addUsage(spent.usage, provider.name, outcome, invocationCost(outcome, null));
     if (outcome.kind === "ok")
       return {
@@ -206,6 +242,8 @@ export async function runProviders(ctx: Ctx, input: ProviderRunInput): Promise<P
     if (outcome.kind === "unavailable") unavailable++;
     await coolDown(ctx, provider, outcome);
     ctx.log.warn("provider.failed", { attempt_id: input.attemptId, provider: provider.name, kind: outcome.kind, detail: outcome.detail });
+    const ran = takeoverFailure(provider, invocation, false);
+    if (ran) spent.ranAndFailed.push(ran);
     errors.push(`${provider.name}${outcome.kind === "unavailable" ? " (unavailable)" : ""}: ${outcome.detail}`);
   }
   if (unavailable === input.providers.length) throw new ReleaseRequired(`no configured provider can run on this worker: ${errors.join(" | ")}`);

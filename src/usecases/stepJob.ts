@@ -154,6 +154,14 @@ export async function recordSession(
   }
 }
 
+/** Forget the run's session after it produced an invalid result, so the next step or retry starts a new one. */
+async function forgetSession(ctx: Pick<WorkerContext, "paths" | "log">, claim: Claim): Promise<void> {
+  ctx.log.info("session.forgotten", { attempt_id: claim.attempt_id, reason: "the resumed session produced an invalid result" });
+  await clearRunSession(ctx.paths.sessions, claim.run.run_id).catch((error: unknown) =>
+    ctx.log.warn("session.record_failed", { attempt_id: claim.attempt_id, error }),
+  );
+}
+
 export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: AttemptHandle): Promise<JobResult> {
   const step = claim.step;
   const dirs = attemptDirs(ctx.paths.attempts, claim.attempt_id);
@@ -166,7 +174,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
     await writePrompt(ctx, claim, dirs, prepared);
     const fresh = declaredStepOf(step, stage)?.session === "fresh";
     const continued = await sessionToContinue(ctx, claim, prepared, fresh);
-    if (continued) await writePrompt(ctx, claim, dirs, prepared, { actionsGiven: new Set(continued.actions) });
+    if (continued) await writePrompt(ctx, claim, dirs, prepared, { continued: { actionsGiven: new Set(continued.actions) } });
     const live = ctx.live();
     const run = await runProviders(ctx, {
       attemptId: claim.attempt_id,
@@ -189,6 +197,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
       resultPath: dirs.result,
       deadline,
       signal: handle.signal,
+      takeoverPrompt: (failures) => writePrompt(ctx, claim, dirs, prepared, { takeover: failures }),
       ...(continued
         ? {
             resume: {
@@ -201,8 +210,13 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
           }
         : {}),
     });
+    const result = await withUsage(run.usage, async () => finalize(claim, prepared, await readResult(dirs), run.usage)).catch(async (error: unknown) => {
+      // R-3: the session that produced an invalid result is not the run's session: a retry must not resume it.
+      if (!fresh && run.resumed) await forgetSession(ctx, claim);
+      throw error;
+    });
+    // Only a result that passed validation makes its session the run's session (R-3).
     if (!fresh) await recordSession(ctx, claim, continued, run);
-    const result = await withUsage(run.usage, async () => finalize(claim, prepared, await readResult(dirs), run.usage));
     reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });
     return result;
   } finally {

@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assemblePrompt, fill, KNOWN_PLACEHOLDERS, PROMPTS_DIR, type PromptContext } from "./assemble.ts";
+import { assemblePrompt, fill, formatDuration, KNOWN_PLACEHOLDERS, PROMPTS_DIR, type PromptContext } from "./assemble.ts";
 
 const GOLDEN = join(import.meta.dirname, "../../../test/golden");
 const RUN_FOLDER = "/home/u/.ginkgo/data/runs/0193f000-0000-7000-8000-000000000001";
@@ -73,6 +73,25 @@ describe("prompt assembly", () => {
     expect(text).toContain("### 1. skill-go-convention\n\nGiven in full earlier in this session; it applies as given.");
     expect(text).toContain("### 2. evidence\n\nWhat counts as evidence.");
     expect(await assemblePrompt(context({}))).not.toContain("This session goes on");
+  });
+
+  it("tells a session that takes over which earlier sessions of the attempt failed, and to check the folder first (R-3)", async () => {
+    const text = await assemblePrompt(
+      context({
+        instruction: "Add the login endpoint.",
+        takeover: [
+          { provider: "codex", resumed: true, durationMs: 4_000, detail: "exited with 1;\n stderr: boom" },
+          { provider: "claude", resumed: false, durationMs: 192_000, detail: "x".repeat(400) },
+        ],
+      }),
+    );
+    await expect(text).toMatchFileSnapshot(join(GOLDEN, "task-takeover.md"));
+    expect(text).toContain("- `codex` (resumed session) ran for 4 s and failed: exited with 1; stderr: boom");
+    expect(text).toContain(`- \`claude\` ran for 3 min 12 s and failed: ${"x".repeat(300)}…`);
+    expect(text.indexOf("## Working folder")).toBeLessThan(text.indexOf("## An earlier try of this step"));
+    expect(text.indexOf("## An earlier try of this step")).toBeLessThan(text.indexOf("## Inputs"));
+    expect(await assemblePrompt(context({ takeover: [] }))).not.toContain("An earlier try");
+    expect([formatDuration(400), formatDuration(59_600), formatDuration(3_900_000)]).toEqual(["0 s", "1 min 0 s", "1 h 5 min"]);
   });
 
   it("lists scoped skills with their scope and file instead of inlining them", async () => {

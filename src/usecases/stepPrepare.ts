@@ -3,7 +3,7 @@
 // site or the server unreachable, the local disk failing) releases the run (NG4); a problem of the workflow or
 // the claim itself fails the attempt with HARNESS, since another worker would meet it too.
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isLeaseLost, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Claim, ClaimStep } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, LeaseLost, ReleaseRequired } from "../domain/failure.ts";
@@ -11,7 +11,7 @@ import { actionScope } from "../domain/skills.ts";
 import { findStage, type WorkflowStage, type WorkflowStep } from "../domain/workflow.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { createAttemptDirs, writeInput, type AttemptDirs } from "../services/inputs.ts";
-import { assemblePrompt } from "../services/prompt/assemble.ts";
+import { assemblePrompt, type TakeoverFailure } from "../services/prompt/assemble.ts";
 import { openRunFolder, type RunFolder } from "../services/runFolder.ts";
 import { loadWorkflow, WorkflowUnavailable, type LoadedWorkflow } from "../services/workflow/cache.ts";
 import type { WorkerContext } from "./context.ts";
@@ -119,17 +119,17 @@ export function declaredStepOf(step: ClaimStep, stage: WorkflowStage): WorkflowS
   return step.instruction_step_id ? stage.steps.find((s) => s.id === step.instruction_step_id) : undefined;
 }
 
+/** Which prompt to write besides prompt.md. */
+export type PromptVariant = { continued: { actionsGiven: ReadonlySet<string> } } | { takeover: readonly TakeoverFailure[] };
+
 /**
- * Write prompt.md; with `continued`, write prompt-continued.md instead, for going on in the run's session, which
- * was already given those actions.
+ * Write prompt.md and return its path. With `continued`, write prompt-continued.md instead, for going on in the
+ * run's session, which was already given those actions; with `takeover`, prompt-takeover.md, for a new session after
+ * sessions that failed earlier in the attempt (R-3).
  */
-export async function writePrompt(
-  ctx: WorkerContext,
-  claim: Claim,
-  dirs: AttemptDirs,
-  prepared: PreparedStep,
-  continued?: { actionsGiven: ReadonlySet<string> },
-): Promise<void> {
+export async function writePrompt(ctx: WorkerContext, claim: Claim, dirs: AttemptDirs, prepared: PreparedStep, variant?: PromptVariant): Promise<string> {
+  const continued = variant && "continued" in variant ? variant.continued : undefined;
+  const takeover = variant && "takeover" in variant ? variant.takeover : undefined;
   const step = claim.step;
   const actions: { id: string; content: string }[] = [];
   const skills: { id: string; scope: string; path: string; content: string }[] = [];
@@ -163,7 +163,9 @@ export async function writePrompt(
     actions,
     skills: skills.map(({ id, scope, path }) => ({ id, scope, path })),
     ...(continued ? { continued } : {}),
+    ...(takeover ? { takeover } : {}),
   });
-  const path = continued ? dirs.promptContinued : dirs.prompt;
-  await locally(`writing ${continued ? "prompt-continued.md" : "prompt.md"}`, () => writeFile(path, text, { mode: 0o600 }));
+  const path = continued ? dirs.promptContinued : takeover ? dirs.promptTakeover : dirs.prompt;
+  await locally(`writing ${basename(path)}`, () => writeFile(path, text, { mode: 0o600 }));
+  return path;
 }
