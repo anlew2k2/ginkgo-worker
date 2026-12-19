@@ -225,6 +225,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
         workdir: runFolder.path,
         scratchDir: dirs.scratch,
         readableDirs: [dirs.root, ...live.settings.worker.workspaces],
+        envUnset: live.settings.worker.env_unset,
         fixture: {
           step_id: step.step_id,
           stage_id: step.stage_id,

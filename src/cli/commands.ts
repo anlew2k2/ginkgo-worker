@@ -8,6 +8,7 @@ import { createAdapter } from "../services/providers/registry.ts";
 import { DEFAULT_TIMINGS, type LiveConfig, type Timings, type WorkerContext } from "../usecases/context.ts";
 import { pullLoop } from "../usecases/pullLoop.ts";
 import { pruneLocalData, scheduleRetention } from "../usecases/retention.ts";
+import { watchSettings } from "../usecases/settingsWatch.ts";
 import {
   claimPidFile,
   readFingerprint,
@@ -119,20 +120,22 @@ export async function startCommand(env: CommandEnv): Promise<number> {
   };
   const onTerm = () => onStop("SIGTERM");
   const onInt = () => onStop("SIGINT");
-  const onHup = () => {
+  const reload = (trigger: "SIGHUP" | "file") => {
     reloadLive(live, deps).then(
       (next) => {
         live = next;
         env.log.info("settings.reloaded", {
+          trigger,
           providers: next.providers.map((p) => p.name),
           mode: next.settings.worker.mode,
           max_agents: next.settings.worker.max_agents,
           workspaces: next.settings.worker.workspaces.length,
         });
       },
-      (error: unknown) => env.log.error("settings.reload_refused", { error }),
+      (error: unknown) => env.log.error("settings.reload_refused", { trigger, error }),
     );
   };
+  const onHup = () => reload("SIGHUP");
   signals.on("SIGTERM", onTerm);
   signals.on("SIGINT", onInt);
   signals.on("SIGHUP", onHup);
@@ -158,6 +161,8 @@ export async function startCommand(env: CommandEnv): Promise<number> {
     await startupCleanup(env.paths, started.api, env.log, timings);
     await pruneLocalData(ctx).catch((error: unknown) => env.log.error("retention.failed", { error }));
     const stopRetention = scheduleRetention(ctx);
+    // An edited settings.yaml reloads like SIGHUP; keys that need a restart are refused and logged, as with SIGHUP.
+    const settingsWatch = watchSettings(env.paths.settings, timings.settingsCheckMs, () => reload("file"));
     env.log.info("worker.started", {
       name: live.settings.worker.name,
       pid: process.pid,
@@ -169,6 +174,7 @@ export async function startCommand(env: CommandEnv): Promise<number> {
       await pullLoop(ctx, shutdown.signal, Math.random, drain.signal);
     } finally {
       stopRetention();
+      settingsWatch.stop();
     }
     return 0;
   } finally {

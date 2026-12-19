@@ -11,3 +11,4 @@ worker:
     - claude
     - codex
   mode: personal # personal (default): only your own tasks' runs | share: also other users' runs
+  # env_unset: [GH_TOKEN] # optional: variables removed from the agents' environment (here so `gh` uses its keyring account)

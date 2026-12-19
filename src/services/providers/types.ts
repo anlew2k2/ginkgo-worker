@@ -13,6 +13,8 @@ export interface LaunchInput {
   readableDirs: readonly string[];
   /** Resume this provider session instead of starting a new one. */
   resumeSessionId?: string;
+  /** Variables removed from the provider's environment (`worker.env_unset`). */
+  envUnset?: readonly string[];
   /** Fixture provider only: what the scripted agent needs to know about the step. */
   fixture?: FixtureStepInfo;
 }

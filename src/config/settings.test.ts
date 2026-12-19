@@ -31,6 +31,16 @@ describe("settings", () => {
     expect(decodeSettings({ ...valid, worker: { ...valid.worker, max_agents: 8 } }).worker.max_agents).toBe(8);
   });
 
+  it("takes worker.env_unset as a list of variable names, empty by default", () => {
+    expect(decodeSettings(valid).worker.env_unset).toEqual([]);
+    expect(decodeSettings({ ...valid, worker: { ...valid.worker, env_unset: ["GH_TOKEN", "GITHUB_TOKEN"] } }).worker.env_unset).toEqual([
+      "GH_TOKEN",
+      "GITHUB_TOKEN",
+    ]);
+    expect(() => decodeSettings({ ...valid, worker: { ...valid.worker, env_unset: ["GH TOKEN"] } })).toThrow("worker.env_unset[0]");
+    expect(() => decodeSettings({ ...valid, worker: { ...valid.worker, env_unset: "GH_TOKEN" } })).toThrow("worker.env_unset");
+  });
+
   it.each([
     ["an unknown key", { ...valid, worker: { ...valid.worker, notify_command: "x" } }, "worker.notify_command"],
     ["no providers", { ...valid, worker: { ...valid.worker, providers: [] } }, "at least one provider"],

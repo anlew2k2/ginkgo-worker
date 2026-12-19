@@ -110,6 +110,7 @@ describe("SIGHUP reload in a running worker", () => {
             idleBackoffMs: [20],
             releaseRecheckMs: [20],
             retentionEveryMs: 3_600_000,
+            settingsCheckMs: 3_600_000,
             retryDelaysMs: [],
             stopGraceMs: 100,
             captureBytes: 1024,

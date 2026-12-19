@@ -25,6 +25,11 @@ export interface Settings {
     providers: ProviderName[];
     /** Runs this worker may take besides those it holds: its own user's tasks only (`personal`, the default) or any user's (`share`). */
     mode: "personal" | "share";
+    /**
+     * Environment variables removed from every provider's environment, for example `GH_TOKEN`, which would otherwise
+     * override the GitHub CLI account the agent should use. Empty by default.
+     */
+    env_unset: string[];
   };
 }
 
@@ -45,7 +50,7 @@ export function decodeSettings(value: unknown): Settings {
   onlyKeys(server, "server", ["url"]);
   const worker = asRecord(root.worker, "worker");
   if ("concurrencies" in worker) throw new DecodeError("worker.concurrencies", "is no longer supported; use worker.max_agents (NG8)");
-  onlyKeys(worker, "worker", ["token", "name", "workspaces", "max_agents", "providers", "mode"]);
+  onlyKeys(worker, "worker", ["token", "name", "workspaces", "max_agents", "providers", "mode", "env_unset"]);
   const url = asString(server.url, "server.url", { pattern: /^https?:\/\/[^\s/]+(\/\S*)?$/ }).replace(/\/+$/, "");
   const providers = asArray(worker.providers, "worker.providers").map((p, i) => asOneOf(p, `worker.providers[${i}]`, PROVIDER_NAMES));
   if (providers.length === 0) throw new DecodeError("worker.providers", "must list at least one provider");
@@ -61,6 +66,9 @@ export function decodeSettings(value: unknown): Settings {
       max_agents: asInt(worker.max_agents, "worker.max_agents", { min: 1 }),
       providers,
       mode: worker.mode === undefined ? "personal" : asOneOf(worker.mode, "worker.mode", ["personal", "share"] as const),
+      env_unset: (worker.env_unset === undefined ? [] : asArray(worker.env_unset, "worker.env_unset")).map((name, i) =>
+        asString(name, `worker.env_unset[${i}]`, { pattern: /^[A-Za-z_][A-Za-z0-9_]*$/ }),
+      ),
     },
   };
 }
