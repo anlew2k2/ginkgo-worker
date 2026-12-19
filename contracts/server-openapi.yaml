@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  x-ginkgo-server-commit: "a8d9bd7af98db751481d18a997536031c4ff6958"
+  x-ginkgo-server-commit: "d94340053057fbe0e31640962d2dac14c492f486"
   title: Ginkgo server API
-  version: "3.4"
+  version: "3.5"
   description: |
     Contract between `ginkgo-server`, its users (REST and MCP) and `ginkgo-worker`.
     Spec: `adrs/harness-sdlc/personal-agentic-software-factory/v3/` (operations.md, workflows.md, decisions.md).
@@ -29,8 +29,13 @@ info:
     - API 3.4 is additive over 3.3 (user-scoped reads for ginkgo-web): new read operations, new optional query
       parameters on `listTasks`, and new fields on existing replies. No field, parameter or status was removed or
       retyped. Run-scoped reads authorize before they expire lapsed leases or holds (A19, protocol §14).
-    - `501 NOT_IMPLEMENTED`: an operation whose handler is not built yet answers 501 after authentication, path
-      validation and ownership of its main id. The operations that list 501 keep their final `200` shape.
+    - API 3.5 is additive over 3.4 (reliability): `resumeRun`, `keep_hold` on a worker release, the
+      `infra_attempts` limit with `Step.infra_failures` and reason `INFRA_ATTEMPTS_EXHAUSTED`, `Run.resumed_from_run_id`
+      and `ClaimRun.resumed_from_run_id`, and server-side plan and replan budgets (protocol §6, §8, §15). A 3.4 client
+      that ignores unknown fields keeps working; `PROVIDER`, `HARNESS` and lapsed leases no longer count against
+      `step_attempts` but against `infra_attempts`.
+    - `501 NOT_IMPLEMENTED` stays in the error codes for clients written against early 3.4 builds; since every 3.4
+      read is built, no operation answers it.
 servers:
   - url: /api/v1
 tags:
@@ -83,7 +88,6 @@ paths:
     get:
       tags: [user]
       operationId: getWorkflowVersion
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 drill-down-reads task builds this handler"
       summary: |
         Cached workflow_versions row. Any authenticated user may read a cached version; it is not task data.
         Does not fetch the published workflow site. Do not UUID-check slug or version; validate Slug and
@@ -107,7 +111,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /breakdown-guide:
@@ -424,20 +427,59 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /runs/{run_id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/RunId"
+    post:
+      tags: [user]
+      operationId: resumeRun
+      summary: |
+        API 3.5 (protocol §15). Resume the task's newest run when it is FAILED or CANCELLED: a new run of the same task,
+        pinned to the same workflow version and hash, that carries over every stage before the resume point with its
+        stored result and opens the resume point fresh. The resume point is the first stage that did not close, or an
+        earlier `from_stage`. The new run records `resumed_from_run_id`, takes its limits from the current settings and
+        waits for, or fails on, dependencies as a start does. 409 INVALID_STATE when the run is not the task's newest,
+        not FAILED or CANCELLED, the task's content, workflow or dependencies changed after the run started (a
+        priority or size edit does not count), or the run's workflow version is not cached
+        with its hash; 400 for an unknown `from_stage` or one after the first stage that did not close.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                from_stage: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$" }
+      responses:
+        "201":
+          description: The new run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /runs:
     get:
       tags: [user]
       operationId: searchRuns
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 monitoring-reads task builds this handler"
       summary: |
         The caller's runs across tasks, newest first by (started_at, run_id). Authenticate, then expire lapsed
-        leases and holds of the caller's active runs, then read. Lists carry no result_md and no step content.
-        Each item includes the task priority.
+        leases and holds of the caller's active runs (bounded by the expiry batch), then read. Lists carry no result_md
+        and no step content. Each item includes the task priority. `as_of` is the database time taken before the runs
+        are read: an incremental poller passes status_changed_after = its previous as_of minus an overlap (ginkgo-web
+        uses 60 s) and merges replies by run_id.
       parameters:
         - name: status
           in: query
           required: false
-          schema: { type: string }
+          description: |
+            One or several run statuses, comma-separated (for example `RUNNING,WAITING_FOR_HITL`). An empty or unknown
+            entry answers 400.
+          schema: { type: string, pattern: "^[A-Z_]+(,[A-Z_]+)*$", maxLength: 200 }
         - name: workflow
           in: query
           required: false
@@ -449,18 +491,28 @@ paths:
         - name: started_after
           in: query
           required: false
+          description: Runs started strictly later. Times follow the rule of status_changed_after.
           schema: { type: string, format: date-time }
         - name: started_before
           in: query
           required: false
+          description: Runs started strictly earlier. Times follow the rule of status_changed_after.
           schema: { type: string, format: date-time }
         - name: latest_only
           in: query
           required: false
+          description: |
+            Only each task's newest run (by started_at, then run_id). The newest run is chosen before the other filters
+            apply, so a task whose newest run does not match is absent rather than represented by an older run.
           schema: { type: boolean, default: false }
         - name: status_changed_after
           in: query
           required: false
+          description: |
+            Runs whose status_since is strictly later. Compared at microsecond precision: an RFC 3339 time with at most
+            six fractional digits, no leap second, an offset within ±23:59 and a UTC year from 1 to 9999; any other
+            value answers 400. Items return started_at and status_since with microseconds, so a returned value used as
+            a bound excludes its own run.
           schema: { type: string, format: date-time }
         - name: limit
           in: query
@@ -469,6 +521,7 @@ paths:
         - name: cursor
           in: query
           required: false
+          description: The previous page's next_cursor (opaque, unpadded base64url); any other text answers 400.
           schema: { type: string, maxLength: 200 }
       responses:
         "200":
@@ -489,7 +542,6 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /runs/{run_id}/timeline:
@@ -498,7 +550,6 @@ paths:
     get:
       tags: [user]
       operationId: getRunTimeline
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 drill-down-reads task builds this handler"
       summary: |
         Status history and domain events of one run after a cursor. Authorize first, then expire lapsed leases
         and holds of this run, then read. Cursor t<transition_id>.e<event_id>.
@@ -521,7 +572,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /runs/{run_id}/stages/{stage_id}/result:
@@ -531,7 +581,6 @@ paths:
     get:
       tags: [user]
       operationId: getStageResult
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 drill-down-reads task builds this handler"
       summary: Stored result of one stage. Authorize first. 404 when the stage is missing.
       responses:
         "200":
@@ -542,7 +591,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /runs/{run_id}/steps/{step_id}:
@@ -552,7 +600,6 @@ paths:
     get:
       tags: [user]
       operationId: getStep
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 drill-down-reads task builds this handler"
       summary: One step with instruction content and newest 200 attempts without result_md. Authorize first.
       responses:
         "200":
@@ -563,7 +610,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /tasks/{task_id}/questions:
@@ -572,14 +618,15 @@ paths:
     get:
       tags: [user]
       operationId: listQuestions
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 monitoring-reads task builds this handler"
       summary: |
         Questions of the task, open and closed, by number. Optional run_id. With run_id, every page carries that
-        run's watermark.
+        run's watermark, read in the same snapshot as the page; without it the watermark is null. Authorize first,
+        then expire lapsed leases and holds of the task's runs (A19).
       parameters:
         - name: run_id
           in: query
           required: false
+          description: A run of this task; any other run, including another user's or a missing one, answers 404.
           schema: { $ref: "#/components/schemas/Uuid" }
         - name: limit
           in: query
@@ -588,6 +635,7 @@ paths:
         - name: cursor
           in: query
           required: false
+          description: The previous page's next_cursor (opaque, unpadded base64url); any other text answers 400.
           schema: { type: string, maxLength: 200 }
       responses:
         "200":
@@ -610,15 +658,18 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /workers:
     get:
       tags: [user]
       operationId: listWorkers
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 monitoring-reads task builds this handler"
-      summary: The caller's workers. Nested runs and attempts only for the caller's tasks. Never token_hash.
+      summary: |
+        The caller's workers, oldest first by (created_at, worker_id), at most 200; `truncated` is true when there
+        are more. Nested runs and attempts only for the caller's tasks, newest first, at most 100 each; the counts
+        cover all of them, and the foreign counts cover other users' tasks the worker carries in share mode.
+        `last_version` is the worker_version of the worker's newest attempt. Authenticate, then expire lapsed leases
+        and holds of the caller's active runs, then read in one snapshot. Never token_hash.
       responses:
         "200":
           description: OK
@@ -637,7 +688,6 @@ paths:
                   as_of: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /settings:
@@ -749,7 +799,6 @@ paths:
     get:
       tags: [user]
       operationId: getAttempt
-      x-not-implemented: "501 NOT_IMPLEMENTED until the API 3.4 drill-down-reads task builds this handler"
       summary: |
         One attempt of a run whose task belongs to the caller, with result_md. Ownership is by task, never by
         worker. A malformed id answers 400. Authorize first.
@@ -763,7 +812,6 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
   /attempts/{attempt_id}/inputs:
@@ -842,6 +890,13 @@ paths:
               required: [reason]
               properties:
                 reason: { $ref: "#/components/schemas/ReleaseReason" }
+                keep_hold:
+                  type: boolean
+                  default: false
+                  description: |
+                    API 3.5: true keeps the run held by this worker until its current hold lapses (no RUN_RELEASED
+                    event), so the run folder this worker filled is used again; no other worker claims the run
+                    meanwhile. The attempt is still cancelled without counting and its step is READY again.
       responses:
         "200":
           description: Released
@@ -974,8 +1029,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     NotImplemented:
       description: >-
-        NOT_IMPLEMENTED, an API 3.4 operation whose handler is not built yet. Answered only after authentication,
-        path validation and ownership of the main id; the operation's 200 shape is final.
+        NOT_IMPLEMENTED, kept for compatibility with early 3.4 builds; no operation answers it.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1024,8 +1078,9 @@ components:
       type: string
       description: |
         `BLOCKED`: the agent concluded it cannot do the step; not retried, the step, stage and run fail at once
-        (`STEP_BLOCKED`, NG11) and `result_md` is the report. `INVALID_OUTPUT`: unusable agent output. Every cause
-        except `BLOCKED` counts against `step_attempts`.
+        (`STEP_BLOCKED`, NG11) and `result_md` is the report. `INVALID_OUTPUT`: unusable agent output.
+        `INVALID_OUTPUT` and `TIMEOUT` count against `step_attempts`; `PROVIDER` and `HARNESS` against `infra_attempts`
+        (API 3.5).
       enum: [PROVIDER, INVALID_OUTPUT, TIMEOUT, HARNESS, BLOCKED]
     ReasonCode:
       type: string
@@ -1034,6 +1089,7 @@ components:
         - WAITING_FOR_ANSWER
         - WAITING_FOR_DEPENDENCIES
         - STEP_ATTEMPTS_EXHAUSTED
+        - INFRA_ATTEMPTS_EXHAUSTED
         - STEP_BLOCKED
         - CANCELLED_BY_USER
         - DEPENDENCY_FAILED
@@ -1199,9 +1255,14 @@ components:
 
     Limits:
       type: object
-      required: [step_attempts, max_plan_steps, max_replans, step_timeout_minutes]
+      required: [step_attempts, infra_attempts, max_plan_steps, max_replans, step_timeout_minutes]
       properties:
-        step_attempts: { type: integer, minimum: 1, maximum: 10 }
+        step_attempts: { type: integer, minimum: 1, maximum: 10, description: Agent faults (INVALID_OUTPUT, TIMEOUT) allowed per step }
+        infra_attempts:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: API 3.5. Infrastructure faults (PROVIDER, HARNESS, a lapsed lease) allowed per step; default 6
         max_plan_steps: { type: integer, minimum: 1, maximum: 200 }
         max_replans: { type: integer, minimum: 0, maximum: 50 }
         step_timeout_minutes: { type: integer, minimum: 1, maximum: 1440 }
@@ -1220,6 +1281,7 @@ components:
       properties:
         version: { type: integer, minimum: 1 }
         step_attempts: { type: integer, minimum: 1, maximum: 10 }
+        infra_attempts: { type: integer, minimum: 1, maximum: 20, description: API 3.5; absent keeps the stored value }
         max_plan_steps: { type: integer, minimum: 1, maximum: 200 }
         max_replans: { type: integer, minimum: 0, maximum: 50 }
         step_timeout_minutes: { type: integer, minimum: 1, maximum: 1440 }
@@ -1241,6 +1303,9 @@ components:
         workflow_slug: { $ref: "#/components/schemas/Slug" }
         workflow_version: { $ref: "#/components/schemas/WorkflowVersion" }
         workflow_hash: { $ref: "#/components/schemas/WorkflowHash" }
+        resumed_from_run_id:
+          oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }]
+          description: API 3.5. The run this run resumed; a worker that still has that run's folder takes it over.
     ClaimStep:
       type: object
       required: [step_id, stage_id, stage_index, stage_count, local_id, type, source, instruction_step_id, depends_on, actions, content]
@@ -1380,7 +1445,7 @@ components:
 
     Run:
       type: object
-      required: [run_id, task_id, status, reason, workflow_slug, workflow_version, workflow_hash, limits, worker, started_at, finished_at]
+      required: [run_id, task_id, status, reason, workflow_slug, workflow_version, workflow_hash, limits, worker, resumed_from_run_id, started_at, finished_at]
       properties:
         run_id: { $ref: "#/components/schemas/Uuid" }
         task_id: { $ref: "#/components/schemas/Uuid" }
@@ -1396,6 +1461,9 @@ components:
             The worker holding the run (NG8, NG9): set by a claim; null again after a release, an expired hold, or when
             the run starts waiting for an answer. A finished run keeps the worker that held it last. Null also when that
             worker row was deleted.
+        resumed_from_run_id:
+          oneOf: [{ $ref: "#/components/schemas/Uuid" }, { type: "null" }]
+          description: API 3.5. The run this run resumed (its closed stages were carried over), or null.
         started_at: { type: string, format: date-time }
         finished_at: { type: [string, "null"], format: date-time }
     Attempt:
@@ -1424,7 +1492,7 @@ components:
         release_reason: { type: [string, "null"], maxLength: 2000 }
     Step:
       type: object
-      required: [step_id, type, source, status, depends_on, actions, failed_attempts, ordinal, instruction_step_id, origin_step_id, created_at, updated_at, result_attempt_id]
+      required: [step_id, type, source, status, depends_on, actions, failed_attempts, infra_failures, ordinal, instruction_step_id, origin_step_id, created_at, updated_at, result_attempt_id]
       properties:
         step_id: { $ref: "#/components/schemas/StepKey" }
         type: { $ref: "#/components/schemas/StepType" }
@@ -1436,7 +1504,8 @@ components:
         actions:
           type: array
           items: { $ref: "#/components/schemas/ActionId" }
-        failed_attempts: { type: integer, minimum: 0, description: Unsuccessful attempts counted against step_attempts }
+        failed_attempts: { type: integer, minimum: 0, description: Agent faults counted against step_attempts }
+        infra_failures: { type: integer, minimum: 0, description: API 3.5. Infrastructure faults counted against infra_attempts }
         ordinal: { type: integer, minimum: 0 }
         instruction_step_id: { type: [string, "null"] }
         origin_step_id:
@@ -1521,13 +1590,29 @@ components:
               description: First line of the task content, truncated to 200 characters.
             task_status: { $ref: "#/components/schemas/TaskStatus" }
             priority: { $ref: "#/components/schemas/Priority" }
-            status_since: { type: string, format: date-time }
-            current_stage_id: { type: [string, "null"] }
+            status_since:
+              type: string
+              format: date-time
+              description: |
+                Run status since (protocol §14), the time of the run's latest status transition, else started_at; with
+                microseconds, as is started_at in a RunListItem.
+            current_stage_id:
+              type: [string, "null"]
+              description: Current stage (protocol §14), the RUNNING stage of the run; null when none is open.
             open_question_count: { type: integer, minimum: 0 }
             ready_step_count: { type: integer, minimum: 0 }
-            ready_since: { type: [string, "null"], format: date-time }
-            hold_expires_at: { type: [string, "null"], format: date-time }
-            worker_last_seen_at: { type: [string, "null"], format: date-time }
+            ready_since:
+              type: [string, "null"]
+              format: date-time
+              description: Ready since (protocol §14), the earliest time a currently READY step became READY; null without one.
+            hold_expires_at:
+              type: [string, "null"]
+              format: date-time
+              description: End of the hold while the run is active and held; otherwise null.
+            worker_last_seen_at:
+              type: [string, "null"]
+              format: date-time
+              description: Last seen time of the run's worker (the one `worker` names); null when `worker` is null.
             running_attempt:
               oneOf:
                 - type: "null"

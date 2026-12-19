@@ -274,6 +274,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{run_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * API 3.5 (protocol §15). Resume the task's newest run when it is FAILED or CANCELLED: a new run of the same task,
+         *     pinned to the same workflow version and hash, that carries over every stage before the resume point with its
+         *     stored result and opens the resume point fresh. The resume point is the first stage that did not close, or an
+         *     earlier `from_stage`. The new run records `resumed_from_run_id`, takes its limits from the current settings and
+         *     waits for, or fails on, dependencies as a start does. 409 INVALID_STATE when the run is not the task's newest,
+         *     not FAILED or CANCELLED, the task's content, workflow or dependencies changed after the run started (a
+         *     priority or size edit does not count), or the run's workflow version is not cached
+         *     with its hash; 400 for an unknown `from_stage` or one after the first stage that did not close.
+         */
+        post: operations["resumeRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs": {
         parameters: {
             query?: never;
@@ -283,8 +311,10 @@ export interface paths {
         };
         /**
          * The caller's runs across tasks, newest first by (started_at, run_id). Authenticate, then expire lapsed
-         *     leases and holds of the caller's active runs, then read. Lists carry no result_md and no step content.
-         *     Each item includes the task priority.
+         *     leases and holds of the caller's active runs (bounded by the expiry batch), then read. Lists carry no result_md
+         *     and no step content. Each item includes the task priority. `as_of` is the database time taken before the runs
+         *     are read: an incremental poller passes status_changed_after = its previous as_of minus an overlap (ginkgo-web
+         *     uses 60 s) and merges replies by run_id.
          */
         get: operations["searchRuns"];
         put?: never;
@@ -368,7 +398,8 @@ export interface paths {
         };
         /**
          * Questions of the task, open and closed, by number. Optional run_id. With run_id, every page carries that
-         *     run's watermark.
+         *     run's watermark, read in the same snapshot as the page; without it the watermark is null. Authorize first,
+         *     then expire lapsed leases and holds of the task's runs (A19).
          */
         get: operations["listQuestions"];
         put?: never;
@@ -386,7 +417,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The caller's workers. Nested runs and attempts only for the caller's tasks. Never token_hash. */
+        /**
+         * The caller's workers, oldest first by (created_at, worker_id), at most 200; `truncated` is true when there
+         *     are more. Nested runs and attempts only for the caller's tasks, newest first, at most 100 each; the counts
+         *     cover all of them, and the foreign counts cover other users' tasks the worker carries in share mode.
+         *     `last_version` is the worker_version of the worker's newest attempt. Authenticate, then expire lapsed leases
+         *     and holds of the caller's active runs, then read in one snapshot. Never token_hash.
+         */
         get: operations["listWorkers"];
         put?: never;
         post?: never;
@@ -637,8 +674,9 @@ export interface components {
         Outcome: "DONE" | "NO_OP" | "NEEDS_HUMAN" | "FAILED" | "CANCELLED";
         /**
          * @description `BLOCKED`: the agent concluded it cannot do the step; not retried, the step, stage and run fail at once
-         *     (`STEP_BLOCKED`, NG11) and `result_md` is the report. `INVALID_OUTPUT`: unusable agent output. Every cause
-         *     except `BLOCKED` counts against `step_attempts`.
+         *     (`STEP_BLOCKED`, NG11) and `result_md` is the report. `INVALID_OUTPUT`: unusable agent output.
+         *     `INVALID_OUTPUT` and `TIMEOUT` count against `step_attempts`; `PROVIDER` and `HARNESS` against `infra_attempts`
+         *     (API 3.5).
          * @enum {string}
          */
         FailureCause: "PROVIDER" | "INVALID_OUTPUT" | "TIMEOUT" | "HARNESS" | "BLOCKED";
@@ -646,7 +684,7 @@ export interface components {
          * @description Why a task or run is in its status. Clients render their own text.
          * @enum {string}
          */
-        ReasonCode: "WAITING_FOR_ANSWER" | "WAITING_FOR_DEPENDENCIES" | "STEP_ATTEMPTS_EXHAUSTED" | "STEP_BLOCKED" | "CANCELLED_BY_USER" | "DEPENDENCY_FAILED";
+        ReasonCode: "WAITING_FOR_ANSWER" | "WAITING_FOR_DEPENDENCIES" | "STEP_ATTEMPTS_EXHAUSTED" | "INFRA_ATTEMPTS_EXHAUSTED" | "STEP_BLOCKED" | "CANCELLED_BY_USER" | "DEPENDENCY_FAILED";
         /** @description `task`, `transcript`, `attempts`, `plan`, `stages/<stage_id>`, `deps/<step_key>` */
         InputRef: string;
         ErrorBody: {
@@ -749,7 +787,10 @@ export interface components {
             latest_run_workflow_version: components["schemas"]["WorkflowVersion"] | null;
         };
         Limits: {
+            /** @description Agent faults (INVALID_OUTPUT */
             step_attempts: number;
+            /** @description API 3.5. Infrastructure faults (PROVIDER, HARNESS, a lapsed lease) allowed per step; default 6 */
+            infra_attempts: number;
             max_plan_steps: number;
             max_replans: number;
             step_timeout_minutes: number;
@@ -762,6 +803,8 @@ export interface components {
         SettingsUpdate: {
             version: number;
             step_attempts: number;
+            /** @description API 3.5; absent keeps the stored value */
+            infra_attempts?: number;
             max_plan_steps: number;
             max_replans: number;
             step_timeout_minutes: number;
@@ -778,6 +821,8 @@ export interface components {
             workflow_slug: components["schemas"]["Slug"];
             workflow_version: components["schemas"]["WorkflowVersion"];
             workflow_hash: components["schemas"]["WorkflowHash"];
+            /** @description API 3.5. The run this run resumed; a worker that still has that run's folder takes it over. */
+            resumed_from_run_id?: components["schemas"]["Uuid"] | null;
         };
         ClaimStep: {
             step_id: components["schemas"]["StepKey"];
@@ -905,6 +950,8 @@ export interface components {
              *     worker row was deleted.
              */
             worker: components["schemas"]["RunWorker"] | null;
+            /** @description API 3.5. The run this run resumed (its closed stages were carried over), or null. */
+            resumed_from_run_id: components["schemas"]["Uuid"] | null;
             /** Format: date-time */
             started_at: string;
             /** Format: date-time */
@@ -942,8 +989,10 @@ export interface components {
             status: components["schemas"]["StepStatus"];
             depends_on: components["schemas"]["StepKey"][];
             actions: components["schemas"]["ActionId"][];
-            /** @description Unsuccessful attempts counted against step_attempts */
+            /** @description Agent faults counted against step_attempts */
             failed_attempts: number;
+            /** @description API 3.5. Infrastructure faults counted against infra_attempts */
+            infra_failures: number;
             ordinal: number;
             instruction_step_id: string | null;
             /** @description The same-stage plan (PLAN) or synthesis (REPLAN) step whose completion created this step; null for DECLARED (protocol §14). */
@@ -1003,16 +1052,30 @@ export interface components {
             task_title: string;
             task_status: components["schemas"]["TaskStatus"];
             priority: components["schemas"]["Priority"];
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Run status since (protocol §14), the time of the run's latest status transition, else started_at; with
+             *     microseconds, as is started_at in a RunListItem.
+             */
             status_since: string;
+            /** @description Current stage (protocol §14), the RUNNING stage of the run; null when none is open. */
             current_stage_id: string | null;
             open_question_count: number;
             ready_step_count: number;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Ready since (protocol §14), the earliest time a currently READY step became READY; null without one.
+             */
             ready_since: string | null;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description End of the hold while the run is active and held; otherwise null.
+             */
             hold_expires_at: string | null;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Last seen time of the run's worker (the one `worker` names); null when `worker` is null.
+             */
             worker_last_seen_at: string | null;
             running_attempt: null | {
                 attempt_id: components["schemas"]["Uuid"];
@@ -1203,7 +1266,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description NOT_IMPLEMENTED, an API 3.4 operation whose handler is not built yet. Answered only after authentication, path validation and ownership of the main id; the operation's 200 shape is final. */
+        /** @description NOT_IMPLEMENTED, kept for compatibility with early 3.4 builds; no operation answers it. */
         NotImplemented: {
             headers: {
                 [name: string]: unknown;
@@ -1300,7 +1363,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -1659,17 +1721,66 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    resumeRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    from_stage?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The new run */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     searchRuns: {
         parameters: {
             query?: {
+                /**
+                 * @description One or several run statuses, comma-separated (for example `RUNNING,WAITING_FOR_HITL`). An empty or unknown
+                 *     entry answers 400.
+                 */
                 status?: string;
                 workflow?: components["schemas"]["Slug"];
                 workflow_version?: components["schemas"]["WorkflowVersion"];
+                /** @description Runs started strictly later. Times follow the rule of status_changed_after. */
                 started_after?: string;
+                /** @description Runs started strictly earlier. Times follow the rule of status_changed_after. */
                 started_before?: string;
+                /**
+                 * @description Only each task's newest run (by started_at, then run_id). The newest run is chosen before the other filters
+                 *     apply, so a task whose newest run does not match is absent rather than represented by an older run.
+                 */
                 latest_only?: boolean;
+                /**
+                 * @description Runs whose status_since is strictly later. Compared at microsecond precision: an RFC 3339 time with at most
+                 *     six fractional digits, no leap second, an offset within ±23:59 and a UTC year from 1 to 9999; any other
+                 *     value answers 400. Items return started_at and status_since with microseconds, so a returned value used as
+                 *     a bound excludes its own run.
+                 */
                 status_changed_after?: string;
                 limit?: number;
+                /** @description The previous page's next_cursor (opaque, unpadded base64url); any other text answers 400. */
                 cursor?: string;
             };
             header?: never;
@@ -1695,7 +1806,6 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -1726,7 +1836,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -1754,7 +1863,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -1782,15 +1890,16 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
     listQuestions: {
         parameters: {
             query?: {
+                /** @description A run of this task; any other run, including another user's or a missing one, answers 404. */
                 run_id?: components["schemas"]["Uuid"];
                 limit?: number;
+                /** @description The previous page's next_cursor (opaque, unpadded base64url); any other text answers 400. */
                 cursor?: string;
             };
             header?: never;
@@ -1818,7 +1927,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -1847,7 +1955,6 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -1992,7 +2099,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             500: components["responses"]["Internal"];
-            501: components["responses"]["NotImplemented"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -2073,6 +2179,13 @@ export interface operations {
             content: {
                 "application/json": {
                     reason: components["schemas"]["ReleaseReason"];
+                    /**
+                     * @description API 3.5: true keeps the run held by this worker until its current hold lapses (no RUN_RELEASED
+                     *     event), so the run folder this worker filled is used again; no other worker claims the run
+                     *     meanwhile. The attempt is still cancelled without counting and its step is READY again.
+                     * @default false
+                     */
+                    keep_hold?: boolean;
                 };
             };
         };
