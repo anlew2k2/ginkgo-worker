@@ -263,6 +263,39 @@ describe("referenced artifacts and moved runs (R-5)", () => {
     expect(await readFile(join(dir, "data", "attempts", second.attempt_id, "prompt.md"), "utf8")).toContain("so this folder is out of date");
   });
 
+  it("a folder from before the record (worker upgrade) never gets a partial record, so a later step sees no false note", async () => {
+    // The plan ran here before the upgrade: the folder holds its work but no record.
+    const plan = claimOf();
+    engine.complete(plan.attempt_id, {
+      outcome: "DONE",
+      nodes: [{ id: "a", content: "Do a.", depends_on: [], actions: [] }],
+      workflow_version: plan.run.workflow_version,
+      result_md: "# Plan",
+    });
+    const folder = join(dir, "data", "runs", engine.runId);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "plan-notes.md"), "from before the upgrade\n");
+
+    const task = claimOf();
+    expect(task.step.step_id).toBe("intake.a");
+    await deliver(task, await job(context([writer({}, `# A${decision("DONE")}`, "s-a")]), task));
+    await expect(readFile(join(folder, ".ginkgo", "state.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    // The synthesis names the plan step, which no record of this folder could list.
+    const synthesis = claimOf();
+    expect(synthesis.inputs.map((input) => input.ref)).toContain("deps/intake.plan");
+    const resumes: string[] = [];
+    const stageDone = '\n\n```json\n{"outcome": "DONE", "stage_result": "PASS"}\n```\n';
+    const next = writer({}, `# Intake${stageDone}`, "s-a");
+    const recording = {
+      ...next,
+      launch: (input: Parameters<ProviderAdapter["launch"]>[0]) => (resumes.push(input.resumeSessionId ?? "new"), next.launch(input)),
+    };
+    expect(await job(context([recording]), synthesis)).toMatchObject({ outcome: "DONE" });
+    expect(resumes).toEqual(["s-a"]);
+    expect(await readFile(join(dir, "data", "attempts", synthesis.attempt_id, "prompt.md"), "utf8")).not.toContain("out of date");
+  });
+
   it("AC3 (control): a folder that did the earlier work itself resumes its session without a note", async () => {
     const synthesisDecision = '\n\n```json\n{"outcome": "DONE", "stage_result": "PASS"}\n```\n';
     for (const [step, text] of [
