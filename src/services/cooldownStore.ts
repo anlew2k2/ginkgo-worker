@@ -35,9 +35,22 @@ export async function loadCooldowns(path: string, cooldowns: Cooldowns, log: Log
   }
 }
 
-/** Save the cooldowns that have not ended (atomic write, mode 0600). */
+/** Saves in progress by path: two attempts that cool providers down at once must not finish out of order. */
+const saving = new Map<string, Promise<void>>();
+
+/** Save the cooldowns that have not ended (atomic write, mode 0600), after any save of the same file in progress. */
 export async function saveCooldowns(path: string, cooldowns: Cooldowns, nowMs: number = Date.now()): Promise<void> {
-  const providers: Record<string, string> = {};
-  for (const [provider, until] of Object.entries(cooldowns.active(nowMs))) providers[provider] = new Date(until).toISOString();
-  await writeAtomic(path, `${JSON.stringify({ providers }, null, 2)}\n`);
+  const previous = saving.get(path) ?? Promise.resolve();
+  const next = previous.then(async () => {
+    const providers: Record<string, string> = {};
+    for (const [provider, until] of Object.entries(cooldowns.active(nowMs))) providers[provider] = new Date(until).toISOString();
+    await writeAtomic(path, `${JSON.stringify({ providers }, null, 2)}\n`);
+  });
+  const settled = next.catch(() => undefined);
+  saving.set(path, settled);
+  try {
+    await next;
+  } finally {
+    if (saving.get(path) === settled) saving.delete(path);
+  }
 }
