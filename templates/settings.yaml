@@ -10,4 +10,4 @@ worker:
   providers: # in fallback order: claude, codex, antigravity, cursor
     - claude
     - codex
-  mode: share # personal | share (default share)
+  mode: personal # personal (default): only your own tasks' runs | share: also other users' runs

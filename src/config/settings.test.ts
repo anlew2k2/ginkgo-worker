@@ -24,9 +24,9 @@ describe("settings", () => {
     expect(s.worker).toMatchObject({ providers: ["claude", "codex"], mode: "personal" });
   });
 
-  it("defaults mode to share and workspaces to none, and takes max_agents only from the file, without a cap", () => {
+  it("defaults mode to personal (R-18) and workspaces to none, and takes max_agents only from the file, without a cap", () => {
     const s = decodeSettings({ ...valid, worker: { token: "gk_w_secret-token", name: "mac", providers: ["claude"], max_agents: 3 } });
-    expect(s.worker).toMatchObject({ mode: "share", workspaces: [], max_agents: 3 });
+    expect(s.worker).toMatchObject({ mode: "personal", workspaces: [], max_agents: 3 });
     expect(decodeSettings({ ...valid, worker: { ...valid.worker, max_agents: 1 } }).worker.max_agents).toBe(1);
     expect(decodeSettings({ ...valid, worker: { ...valid.worker, max_agents: 8 } }).worker.max_agents).toBe(8);
   });

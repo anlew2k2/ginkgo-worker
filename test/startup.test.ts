@@ -53,7 +53,7 @@ describe("start checks", () => {
     expect((await stat(home.settings)).mode & 0o777).toBe(0o600);
     expect(parse(await readFile(home.settings, "utf8"))).toMatchObject({
       server: { url: "http://localhost:3000" },
-      worker: { token: "", name: "my-worker", workspaces: [], max_agents: 2, providers: ["claude", "codex"], mode: "share" },
+      worker: { token: "", name: "my-worker", workspaces: [], max_agents: 2, providers: ["claude", "codex"], mode: "personal" },
     });
   });
 
@@ -74,7 +74,7 @@ describe("start checks", () => {
         workspaces: [],
         max_agents: 2,
         providers: ["fixture"],
-        mode: "share",
+        mode: "personal",
       },
     });
   });

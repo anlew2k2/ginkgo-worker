@@ -24,12 +24,12 @@ describe("settings template sync", () => {
         workspaces: [],
         max_agents: 2,
         providers: ["claude", "codex"],
-        mode: "share",
+        mode: "personal",
       },
     });
     const obj = parsed as { server: { url: string }; worker: Record<string, unknown> };
     const decoded = decodeSettings({ ...obj, worker: { ...obj.worker, token: "gk_w_secret-token" } });
-    expect(decoded.worker).toMatchObject({ name: "my-worker", workspaces: [], max_agents: 2, providers: ["claude", "codex"], mode: "share" });
+    expect(decoded.worker).toMatchObject({ name: "my-worker", workspaces: [], max_agents: 2, providers: ["claude", "codex"], mode: "personal" });
   });
 
   it("creates a missing settings.yaml and parent directories with mode 0600", async () => {
@@ -75,7 +75,7 @@ describe("settings template sync", () => {
         workspaces: [],
         max_agents: 2,
         providers: ["antigravity"],
-        mode: "share",
+        mode: "personal",
       },
     });
 
@@ -121,7 +121,7 @@ describe("settings template sync", () => {
         workspaces: [],
         max_agents: 2,
         providers: ["claude"],
-        mode: "share",
+        mode: "personal",
       },
     });
   });

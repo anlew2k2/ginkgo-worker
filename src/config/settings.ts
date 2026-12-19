@@ -23,6 +23,7 @@ export interface Settings {
      */
     max_agents: number;
     providers: ProviderName[];
+    /** Runs this worker may take besides those it holds: its own user's tasks only (`personal`, the default) or any user's (`share`). */
     mode: "personal" | "share";
   };
 }
@@ -59,7 +60,7 @@ export function decodeSettings(value: unknown): Settings {
       ),
       max_agents: asInt(worker.max_agents, "worker.max_agents", { min: 1 }),
       providers,
-      mode: worker.mode === undefined ? "share" : asOneOf(worker.mode, "worker.mode", ["personal", "share"] as const),
+      mode: worker.mode === undefined ? "personal" : asOneOf(worker.mode, "worker.mode", ["personal", "share"] as const),
     },
   };
 }

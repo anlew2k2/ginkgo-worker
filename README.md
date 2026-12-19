@@ -21,10 +21,10 @@ worker:
   workspaces: [~/workspace] # folders the agent may read (it never writes there)
   max_agents: 2              # required: agents at once, each on another run (at least 1, no cap elsewhere)
   providers: [claude, codex] # in fallback order
-  mode: share                # personal | share
+  mode: personal             # personal (default): only your own tasks' runs | share: also other users' runs
 ```
 
-`server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
+`worker.mode` defaults to `personal`: the worker takes runs of your own tasks only (besides runs it already holds); `share` lets it take other users' runs too. A `settings.yaml` without `mode` (which `start` fills from the template) therefore takes only your own runs since this default changed from `share`. `server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
 
 ## How a run goes
 
