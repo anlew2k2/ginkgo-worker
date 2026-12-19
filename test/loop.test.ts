@@ -129,7 +129,9 @@ ${BUILD}
 
     expect(engine.status).toBe("DONE");
     expect(engine.completions.filter((c) => c.step === "build.write").map((c) => c.body.outcome)).toEqual(["NEEDS_HUMAN", "DONE"]);
-    expect(await readdir(runFolder())).toEqual(["half.md", "rest.md"]);
+    // Besides the agent's files, the folder holds only its own record of the run's work (R-5).
+    expect(await readdir(runFolder())).toEqual([".ginkgo", "half.md", "rest.md"]);
+    expect(existsSync(join(runFolder(), ".ginkgo", "state.json"))).toBe(true);
   });
 
   it("logs f1_leak_detected for a NEEDS_HUMAN question with internal scaffolding, without rejecting it (D2)", async () => {

@@ -6,16 +6,28 @@ import type { Claim, ClaimStep, Node, Usage } from "../services/ginkgo-client/de
 import { decide, type Decided } from "../domain/decide.ts";
 import { AttemptFailure } from "../domain/failure.ts";
 import { hitlLeakSignals } from "../domain/hitlLeak.ts";
+import { parseArtifactRefs } from "../domain/artifacts.ts";
 import { InvalidResult, parseResultMarkdown, type ParsedResult } from "../domain/result.ts";
 import { actionCatalogue } from "../domain/workflow.ts";
 import { readRegularFileBounded } from "../lib/files.ts";
 import { attemptDirs, type AttemptDirs } from "../services/inputs.ts";
+import { checkArtifacts } from "../services/artifacts.ts";
 import { touchRunFolder } from "../services/runFolder.ts";
+import { addRunState, completedWorkKeys } from "../services/runState.ts";
 import { clearRunSession, readRunSession, writeRunSession, type RunSession } from "../services/runSession.ts";
 import type { AttemptHandle, JobResult } from "./attempt.ts";
 import type { WorkerContext } from "./context.ts";
 import { runProviders } from "./providerRun.ts";
-import { declaredStepOf, loadStepWorkflow, prepareRunFolder, writeInputs, writePrompt, type PreparedStep } from "./stepPrepare.ts";
+import {
+  declaredStepOf,
+  earlierArtifactProblems,
+  loadStepWorkflow,
+  prepareRunFolder,
+  runFolderOutOfDate,
+  writeInputs,
+  writePrompt,
+  type PreparedStep,
+} from "./stepPrepare.ts";
 import type { ProviderRun } from "./providerRun.ts";
 
 const DEPS_PREFIX = "deps/";
@@ -100,6 +112,26 @@ function finalize(claim: Claim, prepared: PreparedStep, parsed: ParsedResult, us
 }
 
 /**
+ * R-5 (W-5): every file a DONE or NO_OP result lists with a checksum must be in the run folder with that checksum, or
+ * the result is INVALID_OUTPUT naming the paths (the next attempt can fix them). A question (NEEDS_HUMAN) is not
+ * checked, nor the agent's own FAILED, which ends the run with its report (NG11). A failing check itself never fails
+ * the step.
+ */
+async function verifyListedArtifacts(ctx: Pick<WorkerContext, "log">, claim: Claim, runFolder: string, result: JobResult): Promise<void> {
+  if (result.outcome !== "DONE" && result.outcome !== "NO_OP") return;
+  const problems = await checkArtifacts(runFolder, parseArtifactRefs(result.result_md)).catch((error: unknown) => {
+    ctx.log.warn("artifacts.check_failed", { attempt_id: claim.attempt_id, error });
+    return [];
+  });
+  if (problems.length === 0) return;
+  const listed = problems.map((p) => `\`${p.path}\` (${p.problem === "changed" ? "checksum differs" : p.problem})`).join(", ");
+  throw new AttemptFailure(
+    "INVALID_OUTPUT",
+    `result.md lists files the run folder does not hold as listed: ${listed}. List each file you produced with its path relative to the run folder and its SHA-256 taken after its last change.`,
+  );
+}
+
+/**
  * F1 pilot (spec v2.6.0 D2): log, never reject, a NEEDS_HUMAN question that carries internal scaffolding. Turning it
  * into INVALID_OUTPUT would burn the step's attempts; only the signal names are logged, never the content.
  */
@@ -112,15 +144,16 @@ function reportHitlLeak(ctx: WorkerContext, claim: Claim, result: JobResult, pat
 
 /**
  * The run's session this step goes on in (API 3.2): none for a `fresh` step, in a run folder that was just created
- * (the run's earlier work is not on this worker), or for a session of another workflow version.
+ * (the run's earlier work is not on this worker) or is out of date (the run went on elsewhere since, R-5), or for a
+ * session of another workflow version.
  */
 export async function sessionToContinue(
   ctx: Pick<WorkerContext, "paths">,
   claim: Claim,
-  prepared: Pick<PreparedStep, "runFolder">,
+  prepared: Pick<PreparedStep, "runFolder" | "stale">,
   fresh: boolean,
 ): Promise<RunSession | null> {
-  if (fresh || prepared.runFolder.created) return null;
+  if (fresh || prepared.runFolder.created || prepared.stale === true) return null;
   const session = await readRunSession(ctx.paths.sessions, claim.run.run_id);
   return session !== null && session.workflow_hash === claim.run.workflow_hash ? session : null;
 }
@@ -169,7 +202,9 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
   const { workflow, stage } = await loadStepWorkflow(ctx, claim, step);
   const inputs = await writeInputs(ctx, claim, dirs, workflow, stage);
   const runFolder = await prepareRunFolder(ctx, claim);
-  const prepared: PreparedStep = { workflow, stage, runFolder, inputs };
+  const stale = await runFolderOutOfDate(ctx, claim, runFolder);
+  const artifactProblems = await earlierArtifactProblems(ctx, claim, runFolder, inputs);
+  const prepared: PreparedStep = { workflow, stage, runFolder, inputs, stale, artifactProblems };
   try {
     await writePrompt(ctx, claim, dirs, prepared);
     const fresh = declaredStepOf(step, stage)?.session === "fresh";
@@ -210,13 +245,20 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
           }
         : {}),
     });
-    const result = await withUsage(run.usage, async () => finalize(claim, prepared, await readResult(dirs), run.usage)).catch(async (error: unknown) => {
+    const result = await withUsage(run.usage, async () => {
+      const finalized = finalize(claim, prepared, await readResult(dirs), run.usage);
+      await verifyListedArtifacts(ctx, claim, runFolder.path, finalized);
+      return finalized;
+    }).catch(async (error: unknown) => {
       // R-3: the session that produced an invalid result is not the run's session: a retry must not resume it.
       if (!fresh && run.resumed) await forgetSession(ctx, claim);
       throw error;
     });
     // Only a result that passed validation makes its session the run's session (R-3).
     if (!fresh) await recordSession(ctx, claim, continued, run);
+    await addRunState(runFolder.path, completedWorkKeys(claim, result)).catch((error: unknown) =>
+      ctx.log.warn("run_state.write_failed", { attempt_id: claim.attempt_id, error }),
+    );
     reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });
     return result;
   } finally {

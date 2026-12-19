@@ -147,6 +147,34 @@ describe("prompt assembly", () => {
     );
   });
 
+  it("says when the run folder is out of date because the run went on elsewhere (A→B→A, R-5)", async () => {
+    const text = await assemblePrompt(context({ staleFolder: true }));
+    expect(text).toContain(
+      "later steps of the run on this worker find what you leave. This run went on on another worker after it last ran here, so this folder is out of date",
+    );
+    expect(text).not.toContain("so the folder started empty");
+    // A new folder says it moved, not that it is out of date.
+    expect(await assemblePrompt(context({ staleFolder: true, movedFromAnotherWorker: true }))).not.toContain("out of date");
+  });
+
+  it("lists files that earlier results name but the run folder does not hold as listed (R-5)", async () => {
+    const problems = [
+      { path: "docs/spec.md", problem: "changed" as const },
+      { path: "out/gone.md", problem: "missing" as const },
+      ...Array.from({ length: 30 }, (_, i) => ({ path: `many/${i}.md`, problem: "missing" as const })),
+    ];
+    const text = await assemblePrompt(
+      context({ artifactProblems: problems, takeover: [{ provider: "codex", resumed: false, durationMs: 1_000, detail: "x" }] }),
+    );
+    expect(text).toContain("## Files from earlier results");
+    expect(text).toContain("- `docs/spec.md`: its checksum differs from the listed one (it changed since it was listed)");
+    expect(text).toContain("- `out/gone.md`: not in the run folder");
+    expect(text).toContain("- and 2 more");
+    expect(text.indexOf("## Outward actions")).toBeLessThan(text.indexOf("## Files from earlier results"));
+    expect(text.indexOf("## Files from earlier results")).toBeLessThan(text.indexOf("## An earlier try of this step"));
+    expect(await assemblePrompt(context({ artifactProblems: [] }))).not.toContain("## Files from earlier results");
+  });
+
   it("requires the outward-action log in the run folder (NG12)", async () => {
     const text = await assemblePrompt(context({}));
     expect(text).toContain("in `actions.log` at the root of the run folder");
@@ -162,6 +190,8 @@ describe("prompt assembly", () => {
   it("passes outputs as files with checksums, and says FAILED is final (NG11, NG14)", async () => {
     const text = await assemblePrompt(context({}));
     expect(text).toContain("give each file's path and SHA-256 checksum");
+    expect(text).toContain("one file per line: the path relative to the run folder in backticks, then `sha256:` and the 64 hex digits of its checksum");
+    expect(text).toContain("a missing file or a different checksum makes the result invalid");
     expect(text).toContain("Never paste the content of those files into `result.md`");
     expect(text).toContain("Ginkgo does not retry it: the run ends FAILED with your report");
   });

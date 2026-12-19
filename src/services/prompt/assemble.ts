@@ -2,7 +2,9 @@
 // instruction from the workflow (or the plan node's content), then `## Actions` numbered in declared order. A
 // prompt that continues the run's session (API 3.2) adds continued.md after the boundaries and names, without repeating them, the
 // actions that session was already given. A prompt for a session that takes over from one that failed earlier in
-// the same attempt adds takeover.md after the working folder rules (R-3).
+// the same attempt adds takeover.md after the working folder rules (R-3); files that earlier results list but the run
+// folder does not hold as listed come before it (artifacts.md, R-5). A run folder that went out of date while the run
+// went on elsewhere gets workdir-returned.md as its moved note.
 // `{{name}}` placeholders exist only in prompts/ and only with KNOWN_PLACEHOLDERS; workflow text is never filled.
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -26,6 +28,7 @@ export const KNOWN_PLACEHOLDERS = [
   "max_plan_steps",
   "delivery_rule",
   "takeover_list",
+  "artifact_problems",
 ] as const;
 export type Placeholder = (typeof KNOWN_PLACEHOLDERS)[number];
 
@@ -54,6 +57,10 @@ export interface PromptContext {
   runFolder: string;
   /** The run folder was just created although the run has earlier results: the run moved from another worker (NG4). */
   movedFromAnotherWorker: boolean;
+  /** The run folder exists but the run went on elsewhere since it last ran here (A→B→A, R-5). */
+  staleFolder?: boolean;
+  /** Files that earlier results list with checksums but that the run folder does not hold as listed (R-5). */
+  artifactProblems?: readonly { path: string; problem: "missing" | "changed" | "not a regular file" }[];
   /** The configured workspaces the agent may read (`worker.workspaces`). */
   workspaces: readonly string[];
   replansLeft: number;
@@ -90,6 +97,18 @@ export function formatDuration(ms: number): string {
 }
 
 const MAX_TAKEOVER_DETAIL = 300;
+const MAX_LISTED_ARTIFACTS = 30;
+const PROBLEM_TEXT = {
+  missing: "not in the run folder",
+  changed: "its checksum differs from the listed one (it changed since it was listed)",
+  "not a regular file": "not a regular file",
+} as const;
+
+function artifactList(problems: NonNullable<PromptContext["artifactProblems"]>): string {
+  const lines = problems.slice(0, MAX_LISTED_ARTIFACTS).map((p) => `- \`${p.path.replace(/`/g, "")}\`: ${PROBLEM_TEXT[p.problem]}`);
+  if (problems.length > MAX_LISTED_ARTIFACTS) lines.push(`- and ${problems.length - MAX_LISTED_ARTIFACTS} more`);
+  return lines.join("\n");
+}
 
 function takeoverList(failures: readonly TakeoverFailure[]): string {
   return failures
@@ -128,7 +147,9 @@ async function fragment(dir: string, name: string, values: Partial<Record<Placeh
 /** The full prompt.md text for one attempt. */
 export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_DIR): Promise<string> {
   const values = baseValues(ctx);
-  values.moved_note = ctx.movedFromAnotherWorker ? ` ${await fragment(dir, "workdir-moved.md", values)}` : "";
+  const movedNote = ctx.movedFromAnotherWorker ? "workdir-moved.md" : ctx.staleFolder ? "workdir-returned.md" : null;
+  values.moved_note = movedNote ? ` ${await fragment(dir, movedNote, values)}` : "";
+  if (ctx.artifactProblems && ctx.artifactProblems.length > 0) values.artifact_problems = artifactList(ctx.artifactProblems);
   if (ctx.stepType === "synthesis")
     values.delivery_rule = await fragment(dir, ctx.isLastStage ? "synthesis/last-stage.md" : "synthesis/not-last-stage.md", values);
   if (ctx.takeover && ctx.takeover.length > 0) values.takeover_list = takeoverList(ctx.takeover);
@@ -136,6 +157,7 @@ export async function assemblePrompt(ctx: PromptContext, dir: string = PROMPTS_D
   for (const name of ["boundaries.md", "workdir.md", "inputs.md", "output.md", `types/${ctx.stepType}.md`]) {
     parts.push(await fragment(dir, name, values));
     if (name === "boundaries.md" && ctx.continued) parts.push(await readTemplate(dir, "continued.md"));
+    if (name === "workdir.md" && values.artifact_problems !== undefined) parts.push(await fragment(dir, "artifacts.md", values));
     if (name === "workdir.md" && values.takeover_list !== undefined) parts.push(await fragment(dir, "takeover.md", values));
   }
   parts.push(`## Instruction\n\n${ctx.instruction.trim()}`);

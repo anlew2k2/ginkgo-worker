@@ -6,13 +6,16 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isLeaseLost, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Claim, ClaimStep } from "../services/ginkgo-client/decode.ts";
+import { parseArtifactRefs } from "../domain/artifacts.ts";
 import { AttemptFailure, LeaseLost, ReleaseRequired } from "../domain/failure.ts";
 import { actionScope } from "../domain/skills.ts";
 import { findStage, type WorkflowStage, type WorkflowStep } from "../domain/workflow.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { createAttemptDirs, writeInput, type AttemptDirs } from "../services/inputs.ts";
 import { assemblePrompt, type TakeoverFailure } from "../services/prompt/assemble.ts";
+import { checkArtifacts, type ArtifactProblem } from "../services/artifacts.ts";
 import { openRunFolder, type RunFolder } from "../services/runFolder.ts";
+import { addRunState, earlierWorkKeys, readRunState } from "../services/runState.ts";
 import { loadWorkflow, WorkflowUnavailable, type LoadedWorkflow } from "../services/workflow/cache.ts";
 import type { WorkerContext } from "./context.ts";
 
@@ -22,6 +25,10 @@ export interface PreparedStep {
   runFolder: RunFolder;
   /** Downloaded input contents by ref. */
   inputs: ReadonlyMap<string, string>;
+  /** The run folder exists but the run went on elsewhere since it last ran here (A→B→A, R-5). */
+  stale?: boolean;
+  /** Files the earlier results under Inputs list that the run folder does not hold as listed (R-5). */
+  artifactProblems?: readonly ArtifactProblem[];
 }
 
 function message(error: unknown): string {
@@ -87,6 +94,40 @@ export async function writeInputs(
 /** NG5: the run folder, created at the run's first step on this worker and kept for the whole run. */
 export async function prepareRunFolder(ctx: WorkerContext, claim: Claim): Promise<RunFolder> {
   return locally("creating the run folder", () => openRunFolder(ctx.paths.runs, claim.run.run_id));
+}
+
+/**
+ * R-5 (W-7): whether the run folder is out of date, from its record of the run's earlier work; the claim's earlier work
+ * is added to the record. A new folder, or one without a record (from before the record existed), is not out of date.
+ */
+export async function runFolderOutOfDate(ctx: Pick<WorkerContext, "log">, claim: Claim, runFolder: RunFolder): Promise<boolean> {
+  const earlier = earlierWorkKeys(claim);
+  const seen = await readRunState(runFolder.path);
+  const unseen = runFolder.created || seen === null ? [] : earlier.filter((key) => !seen.has(key));
+  if (unseen.length > 0) ctx.log.warn("run_folder.out_of_date", { attempt_id: claim.attempt_id, run_id: claim.run.run_id, done_elsewhere: unseen });
+  await addRunState(runFolder.path, earlier).catch((error: unknown) => ctx.log.warn("run_state.write_failed", { attempt_id: claim.attempt_id, error }));
+  return unseen.length > 0;
+}
+
+/** Earlier results that feed this step: the plan, stage results and dependencies. */
+function isEarlierResult(ref: string): boolean {
+  return ref === "plan" || ref.startsWith("stages/") || ref.startsWith("deps/");
+}
+
+/** R-5 (W-5): the files that earlier results list with checksums but that the run folder does not hold as listed. */
+export async function earlierArtifactProblems(
+  ctx: Pick<WorkerContext, "log">,
+  claim: Claim,
+  runFolder: RunFolder,
+  contents: ReadonlyMap<string, string>,
+): Promise<ArtifactProblem[]> {
+  const refs = claim.inputs.filter((input) => isEarlierResult(input.ref)).flatMap((input) => parseArtifactRefs(contents.get(input.ref) ?? ""));
+  const problems = await checkArtifacts(runFolder.path, refs).catch((error: unknown) => {
+    ctx.log.warn("artifacts.check_failed", { attempt_id: claim.attempt_id, error });
+    return [];
+  });
+  if (problems.length > 0) ctx.log.warn("artifacts.earlier_not_matching", { attempt_id: claim.attempt_id, count: problems.length });
+  return problems;
 }
 
 /** A question in transcript.md (`## Question #<n>`) or an attempt in attempts.md (`- Attempt <i>`), protocol.md §10. */
@@ -155,6 +196,8 @@ export async function writePrompt(ctx: WorkerContext, claim: Claim, dirs: Attemp
     scratchDir: dirs.scratch,
     runFolder: prepared.runFolder.path,
     movedFromAnotherWorker: prepared.runFolder.created && hasEarlierWork(claim, prepared.inputs),
+    staleFolder: prepared.stale === true,
+    artifactProblems: prepared.artifactProblems ?? [],
     workspaces: ctx.live().settings.worker.workspaces,
     replansLeft: claim.limits.replans_left,
     maxPlanSteps: claim.limits.max_plan_steps,

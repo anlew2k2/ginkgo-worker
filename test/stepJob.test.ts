@@ -1,6 +1,7 @@
 // One STEP job against the fake server with scripted shell providers (R-3): the run's session is recorded only after
 // the result passed validation, and a session that takes over from one that failed in the run folder is told so.
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,7 +10,7 @@ import type { Settings } from "../src/config/settings.ts";
 import { AttemptFailure } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
 import { WorkerApi } from "../src/services/ginkgo-client/api.ts";
-import type { Claim } from "../src/services/ginkgo-client/decode.ts";
+import type { Claim, Completion } from "../src/services/ginkgo-client/decode.ts";
 import type { ProviderAdapter } from "../src/services/providers/types.ts";
 import { readRunSession, writeRunSession } from "../src/services/runSession.ts";
 import type { Capture } from "../src/services/supervisor/supervisor.ts";
@@ -39,7 +40,7 @@ afterEach(async () => {
 });
 
 /** A provider played by a shell script; it prints the session id it ran in, and exit 69 plays `unavailable`. */
-function shell(name: string, script: string): ProviderAdapter {
+function shell(name: string, script: string, env: Record<string, string> = {}): ProviderAdapter {
   return {
     name,
     probe: async () => "1.0.0",
@@ -47,7 +48,13 @@ function shell(name: string, script: string): ProviderAdapter {
       executable: "/bin/sh",
       args: ["-c", script],
       cwd: input.workdir,
-      env: { PATH: process.env.PATH ?? "/bin", RESULT: join(input.attemptDir, "result.md"), PROMPT: input.promptPath, RESUME: input.resumeSessionId ?? "" },
+      env: {
+        ...env,
+        PATH: process.env.PATH ?? "/bin",
+        RESULT: join(input.attemptDir, "result.md"),
+        PROMPT: input.promptPath,
+        RESUME: input.resumeSessionId ?? "",
+      },
     }),
     parse: (c: Capture) =>
       c.exitCode === 0
@@ -127,5 +134,119 @@ describe("STEP job: honest context for a retry or a fallback (R-3)", () => {
     expect(await job(ctx, claim)).toMatchObject({ outcome: "DONE" });
     const seen = await readFile(join(ctx.paths.attempts, claim.attempt_id, "seen-prompt.md"), "utf8");
     expect(seen).not.toContain("An earlier try");
+  });
+});
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const decision = (outcome: string) => `\n\n\`\`\`json\n{"outcome": "${outcome}"}\n\`\`\`\n`;
+
+/** A provider that writes `files` into the run folder and `result` as result.md, copies its prompt and prints `session`. */
+function writer(files: Record<string, string>, result: string, session = "s-1"): ProviderAdapter {
+  const writes = Object.keys(files)
+    .map((name, i) => `printf '%s' "$F${i}" > '${name}'`)
+    .join("; ");
+  const env: Record<string, string> = { TEXT: result };
+  for (const [i, name] of Object.keys(files).entries()) env[`F${i}`] = files[name] ?? "";
+  return shell(
+    "sh",
+    `${writes ? `${writes}; ` : ""}cp "$PROMPT" "$(dirname "$RESULT")/seen-prompt.md"; printf '%s' "$TEXT" > "$RESULT"; echo '${session}'`,
+    env,
+  );
+}
+
+async function deliver(claim: Claim, result: unknown): Promise<void> {
+  engine.complete(claim.attempt_id, { ...(result as object), workflow_version: claim.run.workflow_version } as Completion);
+}
+
+describe("referenced artifacts and moved runs (R-5)", () => {
+  it("AC1: a DONE result listing a file that is missing or differs is INVALID_OUTPUT naming the path; a question is not checked", async () => {
+    const changed = await job(context([writer({ "out.md": "v2\n" }, `# Done\n\n- \`out.md\` sha256:${sha("v1\n")}${decision("DONE")}`)]), claimOf());
+    expect(changed instanceof AttemptFailure && changed.failureCause).toBe("INVALID_OUTPUT");
+    expect(changed instanceof AttemptFailure && changed.detail).toContain("`out.md` (checksum differs)");
+
+    engine.releaseByUser();
+    const missing = await job(context([writer({}, `# Done\n\n- \`docs/gone.md\` sha256:${sha("x")}${decision("NO_OP")}`)]), claimOf());
+    expect(missing instanceof AttemptFailure && missing.detail).toContain("`docs/gone.md` (missing)");
+
+    engine.releaseByUser();
+    const question = await job(context([writer({}, `Which one?\n\n- \`docs/gone.md\` sha256:${sha("x")}${decision("NEEDS_HUMAN")}`)]), claimOf());
+    expect(question).toMatchObject({ outcome: "NEEDS_HUMAN" });
+
+    engine.releaseByUser();
+    const outside = `- \`../elsewhere.md\` sha256:${sha("x")}\n- \`https://example.com/a.md\` sha256:${sha("x")}`;
+    const ok = await job(context([writer({ "out.md": "v1\n" }, `# Done\n\n- \`out.md\` sha256:${sha("v1\n")}\n${outside}${decision("DONE")}`)]), claimOf());
+    expect(ok).toMatchObject({ outcome: "DONE" });
+  });
+
+  it("AC2: before a step runs, lists in the prompt the files earlier results name that are missing or changed", async () => {
+    const plan = claimOf();
+    const listed = `# Plan\n\n- \`notes.md\` sha256:${sha("notes\n")}\n- \`gone.md\` sha256:${sha("gone\n")}\n- \`same.md\` sha256:${sha("same\n")}`;
+    const ctx = context([writer({ "notes.md": "notes\n", "gone.md": "gone\n", "same.md": "same\n" }, `${listed}${decision("DONE")}`)]);
+    const planned = await job(ctx, plan);
+    expect(planned).toMatchObject({ outcome: "DONE" });
+    await deliver(plan, planned);
+    const folder = join(ctx.paths.runs, engine.runId);
+    await writeFile(join(folder, "notes.md"), "edited\n");
+    await rm(join(folder, "gone.md"));
+
+    const synthesis = claimOf();
+    expect(synthesis.step.step_id).toBe("intake.synthesis");
+    const next = context([writer({}, `# Synthesis${decision("DONE")}`)]);
+    await job(next, synthesis);
+    const prompt = await readFile(join(next.paths.attempts, synthesis.attempt_id, "seen-prompt.md"), "utf8");
+    expect(prompt).toContain("## Files from earlier results");
+    expect(prompt).toContain("- `notes.md`: its checksum differs from the listed one");
+    expect(prompt).toContain("- `gone.md`: not in the run folder");
+    expect(prompt).not.toContain("`same.md`");
+  });
+
+  it("AC3: a folder the run left and came back to (A→B→A) is treated as moved: the note is shown and its old session not resumed", async () => {
+    const plan = claimOf();
+    const ctx = context([writer({}, `# Plan${decision("DONE")}`, "s-A")]);
+    const planned = await job(ctx, plan);
+    await deliver(plan, planned);
+    expect(await readRunSession(ctx.paths.sessions, engine.runId)).toMatchObject({ session_id: "s-A" });
+    // Worker B closes the stage.
+    const elsewhere = claimOf();
+    engine.complete(elsewhere.attempt_id, { outcome: "DONE", stage_result: "PASS", workflow_version: elsewhere.run.workflow_version, result_md: "# Intake" });
+
+    const back = claimOf();
+    expect(back.step.step_id).toBe("build.plan");
+    const resumes: string[] = [];
+    const again = writer({}, `# Plan${decision("DONE")}`, "s-new");
+    const recording = {
+      ...again,
+      launch: (input: Parameters<ProviderAdapter["launch"]>[0]) => (resumes.push(input.resumeSessionId ?? "new"), again.launch(input)),
+    };
+    expect(await job(context([recording]), back)).toMatchObject({ outcome: "DONE" });
+    expect(resumes).toEqual(["new"]);
+    const prompt = await readFile(join(ctx.paths.attempts, back.attempt_id, "prompt.md"), "utf8");
+    expect(prompt).toContain("This run went on on another worker after it last ran here, so this folder is out of date");
+  });
+
+  it("AC3 (control): a folder that did the earlier work itself resumes its session without a note", async () => {
+    const synthesisDecision = '\n\n```json\n{"outcome": "DONE", "stage_result": "PASS"}\n```\n';
+    for (const [step, text] of [
+      ["intake.plan", `# Plan${decision("DONE")}`],
+      ["intake.synthesis", `# Intake${synthesisDecision}`],
+    ] as const) {
+      const claim = claimOf();
+      expect(claim.step.step_id).toBe(step);
+      const done = await job(context([writer({}, text, "s-A")]), claim);
+      expect(done).toMatchObject({ outcome: "DONE" });
+      await deliver(claim, done);
+    }
+    const ctx = context([]);
+    const resumes: string[] = [];
+    const again = writer({}, `# Plan${decision("DONE")}`, "s-A");
+    const recording = {
+      ...again,
+      launch: (input: Parameters<ProviderAdapter["launch"]>[0]) => (resumes.push(input.resumeSessionId ?? "new"), again.launch(input)),
+    };
+    const back = claimOf();
+    expect(await job(context([recording]), back)).toMatchObject({ outcome: "DONE" });
+    expect(resumes).toEqual(["s-A"]);
+    const prompt = await readFile(join(ctx.paths.attempts, back.attempt_id, "prompt-continued.md"), "utf8");
+    expect(prompt).not.toContain("out of date");
   });
 });
