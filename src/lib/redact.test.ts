@@ -31,4 +31,13 @@ describe("redactSecrets (R-20)", () => {
     expect(lines.join("")).not.toMatch(/abcdefgh12345678|1234567890-abcdefghij/);
     expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ detail: "Bearer [REDACTED]", error: { cause: { message: "xoxb-[REDACTED]" } } });
   });
+
+  it("S5: redacts a token that follows a newline inside a logged value (the JSON escape would hide it)", () => {
+    const lines: string[] = [];
+    const log = createLogger("debug", (line) => lines.push(line));
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    log.warn("provider.failed", { detail: `exit 128\n${token}`, nested: { list: [`x\n${token}`] }, error: new Error(`push\n${token}`) });
+    expect(lines.join("")).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ detail: "exit 128\nghp_[REDACTED]", nested: { list: ["x\nghp_[REDACTED]"] } });
+  });
 });
