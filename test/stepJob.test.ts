@@ -200,6 +200,19 @@ describe("referenced artifacts and moved runs (R-5)", () => {
     expect(prompt).not.toContain("`same.md`");
   });
 
+  it("S3: a synthesis that copies its dependencies' file lines is not failed for files changed or made elsewhere", async () => {
+    const plan = claimOf();
+    const line = `- \`notes.md\` sha256:${sha("notes\n")}`;
+    const planned = await job(context([writer({ "notes.md": "notes\n" }, `# Plan\n\n${line}${decision("DONE")}`)]), plan);
+    expect(planned).toMatchObject({ outcome: "DONE" });
+    await deliver(plan, planned);
+    await writeFile(join(dir, "data", "runs", engine.runId, "notes.md"), "edited later\n");
+    const synthesis = claimOf();
+    const stageDone = '\n\n```json\n{"outcome": "DONE", "stage_result": "PASS"}\n```\n';
+    const copied = await job(context([writer({}, `# Intake\n\nFrom the plan:\n${line}${stageDone}`)]), synthesis);
+    expect(copied).toMatchObject({ outcome: "DONE" });
+  });
+
   it("AC3: a folder the run left and came back to (A→B→A) is treated as moved: the note is shown and its old session not resumed", async () => {
     const plan = claimOf();
     const ctx = context([writer({}, `# Plan${decision("DONE")}`, "s-A")]);

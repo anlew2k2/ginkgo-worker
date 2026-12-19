@@ -167,7 +167,9 @@ describe("prompt assembly", () => {
       context({ artifactProblems: problems, takeover: [{ provider: "codex", resumed: false, durationMs: 1_000, detail: "x" }] }),
     );
     expect(text).toContain("## Files from earlier results");
-    expect(text).toContain("- `docs/spec.md`: its checksum differs from the listed one (it changed since it was listed)");
+    expect(text).toContain(
+      "- `docs/spec.md`: its checksum differs from the listed one; a later step may have changed it on purpose, so check it before you rely on it",
+    );
     expect(text).toContain("- `out/gone.md`: not in the run folder");
     expect(text).toContain("- and 2 more");
     expect(text.indexOf("## Outward actions")).toBeLessThan(text.indexOf("## Files from earlier results"));

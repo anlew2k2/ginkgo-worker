@@ -100,7 +100,7 @@ const MAX_TAKEOVER_DETAIL = 300;
 const MAX_LISTED_ARTIFACTS = 30;
 const PROBLEM_TEXT = {
   missing: "not in the run folder",
-  changed: "its checksum differs from the listed one (it changed since it was listed)",
+  changed: "its checksum differs from the listed one; a later step may have changed it on purpose, so check it before you rely on it",
   "not a regular file": "not a regular file",
 } as const;
 

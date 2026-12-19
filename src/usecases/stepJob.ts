@@ -6,7 +6,7 @@ import type { Claim, ClaimStep, Node, Usage } from "../services/ginkgo-client/de
 import { decide, type Decided } from "../domain/decide.ts";
 import { AttemptFailure } from "../domain/failure.ts";
 import { hitlLeakSignals } from "../domain/hitlLeak.ts";
-import { parseArtifactRefs } from "../domain/artifacts.ts";
+import { parseArtifactRefs, refKey } from "../domain/artifacts.ts";
 import { InvalidResult, parseResultMarkdown, type ParsedResult } from "../domain/result.ts";
 import { actionCatalogue } from "../domain/workflow.ts";
 import { readRegularFileBounded } from "../lib/files.ts";
@@ -21,6 +21,7 @@ import { runProviders } from "./providerRun.ts";
 import {
   declaredStepOf,
   earlierArtifactProblems,
+  earlierResultRefs,
   loadStepWorkflow,
   prepareRunFolder,
   runFolderOutOfDate,
@@ -117,9 +118,13 @@ function finalize(claim: Claim, prepared: PreparedStep, parsed: ParsedResult, us
  * checked, nor the agent's own FAILED, which ends the run with its report (NG11). A failing check itself never fails
  * the step.
  */
-async function verifyListedArtifacts(ctx: Pick<WorkerContext, "log">, claim: Claim, runFolder: string, result: JobResult): Promise<void> {
+async function verifyListedArtifacts(ctx: Pick<WorkerContext, "log">, claim: Claim, prepared: PreparedStep, result: JobResult): Promise<void> {
   if (result.outcome !== "DONE" && result.outcome !== "NO_OP") return;
-  const problems = await checkArtifacts(runFolder, parseArtifactRefs(result.result_md)).catch((error: unknown) => {
+  // A reference the result copied from its inputs (a synthesis quoting its dependencies) is not this step's output:
+  // the file may come from another worker or a later edit, and the pre-step notice already covers it (S3).
+  const inherited = new Set(earlierResultRefs(claim, prepared.inputs).map(refKey));
+  const own = parseArtifactRefs(result.result_md).filter((ref) => !inherited.has(refKey(ref)));
+  const problems = await checkArtifacts(prepared.runFolder.path, own).catch((error: unknown) => {
     ctx.log.warn("artifacts.check_failed", { attempt_id: claim.attempt_id, error });
     return [];
   });
@@ -247,7 +252,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
     });
     const result = await withUsage(run.usage, async () => {
       const finalized = finalize(claim, prepared, await readResult(dirs), run.usage);
-      await verifyListedArtifacts(ctx, claim, runFolder.path, finalized);
+      await verifyListedArtifacts(ctx, claim, prepared, finalized);
       return finalized;
     }).catch(async (error: unknown) => {
       // R-3: the session that produced an invalid result is not the run's session: a retry must not resume it.

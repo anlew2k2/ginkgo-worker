@@ -6,7 +6,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { isLeaseLost, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Claim, ClaimStep } from "../services/ginkgo-client/decode.ts";
-import { parseArtifactRefs } from "../domain/artifacts.ts";
+import { parseArtifactRefs, type ArtifactRef } from "../domain/artifacts.ts";
 import { AttemptFailure, LeaseLost, ReleaseRequired } from "../domain/failure.ts";
 import { actionScope } from "../domain/skills.ts";
 import { findStage, type WorkflowStage, type WorkflowStep } from "../domain/workflow.ts";
@@ -114,6 +114,11 @@ function isEarlierResult(ref: string): boolean {
   return ref === "plan" || ref.startsWith("stages/") || ref.startsWith("deps/");
 }
 
+/** The file references the claim's earlier results (plan, stage results, dependencies) carry. */
+export function earlierResultRefs(claim: Claim, contents: ReadonlyMap<string, string>): ArtifactRef[] {
+  return claim.inputs.filter((input) => isEarlierResult(input.ref)).flatMap((input) => parseArtifactRefs(contents.get(input.ref) ?? ""));
+}
+
 /** R-5 (W-5): the files that earlier results list with checksums but that the run folder does not hold as listed. */
 export async function earlierArtifactProblems(
   ctx: Pick<WorkerContext, "log">,
@@ -121,8 +126,7 @@ export async function earlierArtifactProblems(
   runFolder: RunFolder,
   contents: ReadonlyMap<string, string>,
 ): Promise<ArtifactProblem[]> {
-  const refs = claim.inputs.filter((input) => isEarlierResult(input.ref)).flatMap((input) => parseArtifactRefs(contents.get(input.ref) ?? ""));
-  const problems = await checkArtifacts(runFolder.path, refs).catch((error: unknown) => {
+  const problems = await checkArtifacts(runFolder.path, earlierResultRefs(claim, contents)).catch((error: unknown) => {
     ctx.log.warn("artifacts.check_failed", { attempt_id: claim.attempt_id, error });
     return [];
   });
