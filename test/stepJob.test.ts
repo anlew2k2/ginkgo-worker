@@ -237,6 +237,32 @@ describe("referenced artifacts and moved runs (R-5)", () => {
     expect(prompt).toContain("This run went on on another worker after it last ran here, so this folder is out of date");
   });
 
+  it("S4: an out-of-date folder stays out of date, and its old session forgotten, after an attempt that did not validate", async () => {
+    const plan = claimOf();
+    const planned = await job(context([writer({}, `# Plan${decision("DONE")}`, "s-A")]), plan);
+    await deliver(plan, planned);
+    const elsewhere = claimOf();
+    engine.complete(elsewhere.attempt_id, { outcome: "DONE", stage_result: "PASS", workflow_version: elsewhere.run.workflow_version, result_md: "# Intake" });
+
+    const first = claimOf();
+    const invalid = await job(context([writer({}, "no decision", "s-bad")]), first);
+    expect(invalid instanceof AttemptFailure && invalid.failureCause).toBe("INVALID_OUTPUT");
+    expect(await readRunSession(join(dir, "data", "sessions"), engine.runId)).toBeNull();
+    engine.releaseByUser();
+
+    const second = claimOf();
+    expect(second.step.step_id).toBe("build.plan");
+    const resumes: string[] = [];
+    const again = writer({}, `# Plan${decision("DONE")}`, "s-new");
+    const recording = {
+      ...again,
+      launch: (input: Parameters<ProviderAdapter["launch"]>[0]) => (resumes.push(input.resumeSessionId ?? "new"), again.launch(input)),
+    };
+    expect(await job(context([recording]), second)).toMatchObject({ outcome: "DONE" });
+    expect(resumes).toEqual(["new"]);
+    expect(await readFile(join(dir, "data", "attempts", second.attempt_id, "prompt.md"), "utf8")).toContain("so this folder is out of date");
+  });
+
   it("AC3 (control): a folder that did the earlier work itself resumes its session without a note", async () => {
     const synthesisDecision = '\n\n```json\n{"outcome": "DONE", "stage_result": "PASS"}\n```\n';
     for (const [step, text] of [

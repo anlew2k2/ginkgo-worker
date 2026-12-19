@@ -13,7 +13,7 @@ import { readRegularFileBounded } from "../lib/files.ts";
 import { attemptDirs, type AttemptDirs } from "../services/inputs.ts";
 import { checkArtifacts } from "../services/artifacts.ts";
 import { touchRunFolder } from "../services/runFolder.ts";
-import { addRunState, completedWorkKeys } from "../services/runState.ts";
+import { addRunState, completedWorkKeys, earlierWorkKeys } from "../services/runState.ts";
 import { clearRunSession, readRunSession, writeRunSession, type RunSession } from "../services/runSession.ts";
 import type { AttemptHandle, JobResult } from "./attempt.ts";
 import type { WorkerContext } from "./context.ts";
@@ -261,7 +261,8 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
     });
     // Only a result that passed validation makes its session the run's session (R-3).
     if (!fresh) await recordSession(ctx, claim, continued, run);
-    await addRunState(runFolder.path, completedWorkKeys(claim, result)).catch((error: unknown) =>
+    // The folder's record takes the earlier work this step saw together with its own, only now that it validated (S4).
+    await addRunState(runFolder.path, [...earlierWorkKeys(claim), ...completedWorkKeys(claim, result)]).catch((error: unknown) =>
       ctx.log.warn("run_state.write_failed", { attempt_id: claim.attempt_id, error }),
     );
     reportHitlLeak(ctx, claim, result, { runFolder: runFolder.path, attemptDir: dirs.root });

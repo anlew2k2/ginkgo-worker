@@ -15,6 +15,7 @@ import { createAttemptDirs, writeInput, type AttemptDirs } from "../services/inp
 import { assemblePrompt, type TakeoverFailure } from "../services/prompt/assemble.ts";
 import { checkArtifacts, type ArtifactProblem } from "../services/artifacts.ts";
 import { openRunFolder, type RunFolder } from "../services/runFolder.ts";
+import { clearRunSession } from "../services/runSession.ts";
 import { addRunState, earlierWorkKeys, readRunState } from "../services/runState.ts";
 import { loadWorkflow, WorkflowUnavailable, type LoadedWorkflow } from "../services/workflow/cache.ts";
 import type { WorkerContext } from "./context.ts";
@@ -97,16 +98,22 @@ export async function prepareRunFolder(ctx: WorkerContext, claim: Claim): Promis
 }
 
 /**
- * R-5 (W-7): whether the run folder is out of date, from its record of the run's earlier work; the claim's earlier work
- * is added to the record. A new folder, or one without a record (from before the record existed), is not out of date.
+ * R-5 (W-7): whether the run folder is out of date, from its record of the run's earlier work. A new folder, or one
+ * without a record (from before the record existed), is not out of date; a new folder starts an empty record, so an
+ * attempt after one that did not validate still sees that the earlier work is missing. The claim's earlier work is
+ * recorded only with the step's own result, once it validated (S4): until then every attempt sees the folder out of
+ * date. An out-of-date folder's session is forgotten, so no later attempt resumes it.
  */
-export async function runFolderOutOfDate(ctx: Pick<WorkerContext, "log">, claim: Claim, runFolder: RunFolder): Promise<boolean> {
+export async function runFolderOutOfDate(ctx: Pick<WorkerContext, "paths" | "log">, claim: Claim, runFolder: RunFolder): Promise<boolean> {
   const earlier = earlierWorkKeys(claim);
   const seen = await readRunState(runFolder.path);
+  const warn = (error: unknown) => ctx.log.warn("run_state.write_failed", { attempt_id: claim.attempt_id, error });
+  if (runFolder.created && seen === null) await addRunState(runFolder.path, []).catch(warn);
   const unseen = runFolder.created || seen === null ? [] : earlier.filter((key) => !seen.has(key));
-  if (unseen.length > 0) ctx.log.warn("run_folder.out_of_date", { attempt_id: claim.attempt_id, run_id: claim.run.run_id, done_elsewhere: unseen });
-  await addRunState(runFolder.path, earlier).catch((error: unknown) => ctx.log.warn("run_state.write_failed", { attempt_id: claim.attempt_id, error }));
-  return unseen.length > 0;
+  if (unseen.length === 0) return false;
+  ctx.log.warn("run_folder.out_of_date", { attempt_id: claim.attempt_id, run_id: claim.run.run_id, done_elsewhere: unseen });
+  await clearRunSession(ctx.paths.sessions, claim.run.run_id).catch(warn);
+  return true;
 }
 
 /** Earlier results that feed this step: the plan, stage results and dependencies. */
