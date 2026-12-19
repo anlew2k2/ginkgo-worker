@@ -3,6 +3,7 @@ import { Cooldowns } from "../domain/cooldown.ts";
 import type { Paths } from "../config/paths.ts";
 import { changedRestartKeys, fingerprint, loadSettings } from "../config/settings.ts";
 import type { Logger } from "../lib/log.ts";
+import { loadCooldowns } from "../services/cooldownStore.ts";
 import { createAdapter } from "../services/providers/registry.ts";
 import { DEFAULT_TIMINGS, type LiveConfig, type Timings, type WorkerContext } from "../usecases/context.ts";
 import { pullLoop } from "../usecases/pullLoop.ts";
@@ -138,6 +139,9 @@ export async function startCommand(env: CommandEnv): Promise<number> {
   signals.on("SIGUSR2", onDrain);
   try {
     await writeFingerprint(env.paths, live.settings);
+    // Cooldowns survive a restart, so a restarted worker does not claim while every provider is still over its quota.
+    const cooldowns = new Cooldowns();
+    await loadCooldowns(env.paths.cooldowns, cooldowns, env.log);
     const ctx: WorkerContext = {
       api: started.api,
       paths: env.paths,
@@ -148,7 +152,7 @@ export async function startCommand(env: CommandEnv): Promise<number> {
       },
       timings,
       log: env.log,
-      cooldowns: new Cooldowns(),
+      cooldowns,
       ...(env.fetch ? { fetchWorkflow: env.fetch } : {}),
     };
     await startupCleanup(env.paths, started.api, env.log, timings);

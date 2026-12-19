@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Claim } from "../src/services/ginkgo-client/decode.ts";
+import { Cooldowns } from "../src/domain/cooldown.ts";
 import { silentLogger } from "../src/lib/log.ts";
 import { DEFAULT_TIMINGS, type WorkerContext } from "../src/usecases/context.ts";
 
@@ -104,5 +105,32 @@ describe("pull loop (W7, NG8)", () => {
       expect(attempts.maxRunning).toBe(maxAgents);
       expect(attempts.running).toBe(0);
     }
+  });
+
+  it("R-2 AC1: claims nothing while every configured provider is cooling down, and sleeps until the earliest reset", async () => {
+    const started = Date.now();
+    const cooldowns = new Cooldowns();
+    cooldowns.restore("claude", started + 400);
+    cooldowns.restore("codex", started + 250);
+    const claimedAt: number[] = [];
+    const shutdown = new AbortController();
+    const ctx = {
+      api: {
+        claim: async () => {
+          claimedAt.push(Date.now());
+          shutdown.abort();
+          return null;
+        },
+      },
+      cooldowns,
+      live: () => ({ settings: { worker: { mode: "share", max_agents: 1 } }, providers: [{ name: "claude" }, { name: "codex" }] }),
+      timings: { ...DEFAULT_TIMINGS, idleBackoffMs: [60_000] },
+      log: silentLogger,
+    } as unknown as WorkerContext;
+    await pullLoop(ctx, shutdown.signal, () => 0.5);
+    expect(claimedAt.length).toBe(1);
+    // The earliest reset is codex's (250 ms); the claim comes then, not before and not at claude's.
+    expect((claimedAt[0] ?? 0) - started).toBeGreaterThanOrEqual(240);
+    expect((claimedAt[0] ?? 0) - started).toBeLessThan(400);
   });
 });

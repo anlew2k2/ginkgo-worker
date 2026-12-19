@@ -145,6 +145,15 @@ describe("provider adapters", () => {
     expect(createAntigravityAdapter(env).parse(capture({ stdout: JSON.stringify({ status: "ERROR" }) }))).toMatchObject({ kind: "error" });
   });
 
+  it("R-2 AC4: cursor's out-of-usage text in the JSON envelope (stdout) is unavailable, with or without a non-zero exit", () => {
+    const outOfUsage = "You're out of usage. Switch to Auto, or ask your admin to increase your limit to continue.";
+    const envelope = JSON.stringify({ type: "result", subtype: "error", is_error: true, result: outOfUsage });
+    expect(createCursorAdapter(env).parse(capture({ stdout: envelope }))).toMatchObject({ kind: "unavailable" });
+    expect(createCursorAdapter(env).parse(capture({ exitCode: 1, stdout: envelope }))).toMatchObject({ kind: "unavailable" });
+    const ordinary = JSON.stringify({ type: "result", is_error: true, result: "the tests failed" });
+    expect(createCursorAdapter(env).parse(capture({ stdout: ordinary }))).toMatchObject({ kind: "error" });
+  });
+
   it("enables the fixture provider only with GINKGO_FIXTURE_AGENTS=1", async () => {
     const off = await probeProviders(["fixture"], () => createFixtureAdapter({}));
     expect(off.usable).toEqual([]);

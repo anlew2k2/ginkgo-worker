@@ -38,4 +38,14 @@ describe("Cooldowns", () => {
     expect(cooldowns.allCoolingUntil(["claude", "cursor"], nowMs)).toBeNull();
     expect(cooldowns.until("codex", nowMs + DEFAULT_COOLDOWN_MS)).toBeNull();
   });
+
+  it("restores a saved cooldown that has not ended, and ignores one that ended or lies too far ahead", () => {
+    const cooldowns = new Cooldowns();
+    const nowMs = now.getTime();
+    expect(cooldowns.restore("claude", nowMs + 60_000, nowMs)).toBe(true);
+    expect(cooldowns.restore("codex", nowMs - 1, nowMs)).toBe(false);
+    expect(cooldowns.restore("cursor", nowMs + 48 * 3600_000, nowMs)).toBe(false);
+    expect(cooldowns.active(nowMs)).toEqual({ claude: nowMs + 60_000 });
+    expect(cooldowns.active(nowMs + 60_000)).toEqual({});
+  });
 });

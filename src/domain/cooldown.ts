@@ -63,6 +63,23 @@ export class Cooldowns {
     return until;
   }
 
+  /** The cooldowns that have not ended, by provider, for saving across restarts. */
+  active(nowMs: number = Date.now()): Record<string, number> {
+    const active: Record<string, number> = {};
+    for (const [provider, until] of this.#until) if (until > nowMs) active[provider] = until;
+    return active;
+  }
+
+  /**
+   * Take back a saved cooldown. One that already ended, or that ends further away than any cooldown this class
+   * sets (a misread or a changed clock), is ignored; returns whether it was taken.
+   */
+  restore(provider: string, until: number, nowMs: number = Date.now()): boolean {
+    if (!Number.isFinite(until) || until <= nowMs || until > nowMs + MAX_COOLDOWN_MS) return false;
+    this.#until.set(provider, Math.max(until, this.#until.get(provider) ?? 0));
+    return true;
+  }
+
   /** The earliest time one of `providers` may run again; null when one may run now (or the list is empty). */
   allCoolingUntil(providers: readonly string[], nowMs: number = Date.now()): number | null {
     if (providers.length === 0) return null;

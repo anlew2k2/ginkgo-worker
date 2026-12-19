@@ -4,6 +4,12 @@ import type { Capture } from "../supervisor/supervisor.ts";
 import { abnormalExit, captureEnvelope, count, failure, instruction, probeVersion, providerEnv, record, sessionToken } from "./common.ts";
 import type { LaunchInput, ProviderAdapter, UsageReport } from "./types.ts";
 
+/** The provider's own text in the envelope (`result`, else `subtype`), which may say why it stopped (out of usage). */
+function envelopeText(envelope: Record<string, unknown> | null): string {
+  const text = [envelope?.result, envelope?.subtype].find((c): c is string => typeof c === "string");
+  return (text ?? "").slice(0, 300);
+}
+
 export function cursorUsage(envelope: Record<string, unknown> | null): UsageReport | null {
   if (!envelope) return null;
   const usage = record(envelope.usage);
@@ -30,8 +36,8 @@ export function createCursorAdapter(env: Record<string, string | undefined> = pr
       const envelope = captureEnvelope(capture);
       const usage = cursorUsage(envelope);
       const abnormal = abnormalExit(capture);
-      if (abnormal) return failure(abnormal, capture, usage);
-      if (envelope?.is_error === true) return failure("provider reported an error", capture, usage);
+      if (abnormal) return failure(abnormal, capture, usage, envelopeText(envelope));
+      if (envelope?.is_error === true) return failure("provider reported an error", capture, usage, envelopeText(envelope));
       return { kind: "ok", usage, sessionId: sessionToken(envelope?.session_id) };
     },
   };

@@ -7,6 +7,7 @@ import { resolvePaths } from "../src/config/paths.ts";
 import { Cooldowns } from "../src/domain/cooldown.ts";
 import { AttemptFailure, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
+import { loadCooldowns } from "../src/services/cooldownStore.ts";
 import type { Capture } from "../src/services/supervisor/supervisor.ts";
 import { createCursorAdapter } from "../src/services/providers/cursor.ts";
 import type { ProviderAdapter } from "../src/services/providers/types.ts";
@@ -142,6 +143,37 @@ describe("provider run", () => {
     expect(second.usage.invocations).toBe(1);
     cooldowns.mark("codex", "quota");
     await expect(runProviders(withCooldowns, coolingInput([claude, codex]))).rejects.toBeInstanceOf(ReleaseRequired);
+  });
+
+  it("R-2 AC2: saves a cooldown under data/, so a restarted worker still skips the provider", async () => {
+    const cooldowns = new Cooldowns();
+    await runProviders({ ...ctx(), cooldowns }, coolingInput([shellAdapter("claude", "exit 69"), shellAdapter("codex", 'echo done > "$RESULT"')]));
+    const path = resolvePaths({ GINKGO_HOME: dir }).cooldowns;
+    expect(path.startsWith(join(dir, "data"))).toBe(true);
+    const restarted = new Cooldowns();
+    await loadCooldowns(path, restarted, silentLogger);
+    expect(restarted.until("claude")).toBe(cooldowns.until("claude"));
+    expect(restarted.until("codex")).toBeNull();
+  });
+
+  it("R-2 AC3: does not relaunch the provider whose resumed session came back unavailable", async () => {
+    const launches: string[] = [];
+    const codex = shellAdapter("codex", 'if [ -n "$RESUME" ]; then exit 69; fi; echo done > "$RESULT"');
+    const counting = {
+      ...codex,
+      launch: (input: Parameters<ProviderAdapter["launch"]>[0]) => (launches.push(`codex:${input.resumeSessionId ?? "new"}`), codex.launch(input)),
+    };
+    const resume = { provider: "codex", sessionId: "s-1", promptPath: "/p/continued.md" };
+    const next = await run([counting, shellAdapter("claude", 'echo done > "$RESULT"')], 10_000, undefined, resume);
+    expect(next.provider).toBe("claude");
+    expect(launches).toEqual(["codex:s-1"]);
+    // Alone, it is not relaunched either: nothing else can run, so the run is released.
+    await expect(run([counting], 10_000, undefined, resume)).rejects.toBeInstanceOf(ReleaseRequired);
+    expect(launches).toEqual(["codex:s-1", "codex:s-1"]);
+    // With cooldowns, the same holds (the re-filter after the resume).
+    const withCooldowns = { ...ctx(), cooldowns: new Cooldowns() };
+    await expect(runProviders(withCooldowns, { ...coolingInput([counting]), resume })).rejects.toBeInstanceOf(ReleaseRequired);
+    expect(launches).toEqual(["codex:s-1", "codex:s-1", "codex:s-1"]);
   });
 
   it("goes on in the run's session with the continuation prompt (API 3.2)", async () => {

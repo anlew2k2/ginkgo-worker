@@ -4,6 +4,8 @@
 // makes new work READY, so it resets the backoff and wakes an idle wait at once. A release (NG4) means this worker
 // cannot run agents (or has a local problem it cannot fix), and the server may hand the released run straight
 // back, so claims pause entirely until a health check passes: after 1, 5 and 15 minutes, then every 15 minutes.
+// While every usable provider cools down after a quota answer (also one restored after a restart), the loop claims
+// nothing and sleeps until the earliest reset.
 // A running attempt keeps going meanwhile. A claim of a run that still has a local attempt supersedes it. On
 // shutdown the loop stops claiming and waits for its attempts to be released. On drain (`ginkgo-worker drain`) it
 // stops claiming and lets its attempts finish normally, so an upgrade does not throw away the steps in progress.
@@ -102,6 +104,13 @@ export async function pullLoop(
   while (!shutdown.aborted && !drain.aborted) {
     if (pause.until !== null) {
       await Promise.race([pause.until, stopped]);
+      continue;
+    }
+    // R-2: a claim while every provider is out of use until a reset would only be released again.
+    const cooling = ctx.cooldowns?.allCoolingUntil(ctx.live().providers.map((p) => p.name)) ?? null;
+    if (cooling !== null) {
+      ctx.log.info("worker.claims_held", { reason: "every configured provider is cooling down", until: new Date(cooling).toISOString() });
+      await Promise.race([sleep(cooling - Date.now(), shutdown), stopped]);
       continue;
     }
     if (running.size >= ctx.live().settings.worker.max_agents) {

@@ -17,6 +17,8 @@ export interface Paths {
   /** Attempts this worker holds a lease on (G8 cleanup). */
   leases: string;
   workflows: string;
+  /** Provider cooldowns (quota or usage limit), kept across restarts: `data/cooldowns.json`. */
+  cooldowns: string;
   /** Restart-only settings of the running worker, compared by `apply`. */
   fingerprint: string;
 }
@@ -42,6 +44,7 @@ export function resolvePaths(env: Record<string, string | undefined> = process.e
     journal: join(data, "supervisor"),
     leases: join(data, "leases"),
     workflows: join(data, "workflows"),
+    cooldowns: join(data, "cooldowns.json"),
     fingerprint: join(data, "worker-fingerprint.json"),
   };
 }
