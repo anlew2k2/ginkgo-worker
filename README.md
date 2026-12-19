@@ -32,11 +32,11 @@ worker:
 2. The workflow version is downloaded from the published workflows site, checked against the run's hash and cached.
 3. Inputs are written to `data/attempts/<attempt>/inputs/`, the prompt to `prompt.md` (locked parts from `prompts/`, the step instruction, numbered actions).
 4. The agent runs in the run folder `data/runs/<run>/`, which keeps what earlier steps of the run left there on this worker (also across worker restarts). It may read the configured workspaces but writes only in the run folder and its attempt directory; to change a repository it clones it or adds a worktree inside the run folder. It keeps produced output as files there (paths and SHA-256 checksums go into `result.md`), records every outward action in `actions.log` before and after acting, writes `result.md` and ends it with a JSON decision block.
-5. The worker validates the decision and the plan graph and sends one `complete`. An agent's own `FAILED` is sent as `BLOCKED`: the run fails without a retry, with the agent's report.
+5. The worker validates the decision and the plan graph and sends one `complete`. The body is written to `data/outbox/<attempt>.json` first and removed once the server answers; while the server is unreachable the heartbeat keeps the lease and the worker retries until the lease would lapse, and a body still undelivered (or left by a crash) is sent again, unchanged, at the next start. An agent's own `FAILED` is sent as `BLOCKED`: the run fails without a retry, with the agent's report.
 
 When the worker cannot do the run (no configured provider can run: not installed, not logged in, quota exhausted; or the workflow, inputs or local disk fail for a reason of this machine), it releases the run (`POST /attempts/{id}/release`) instead of failing the attempt, pauses claims and checks its providers again after 1, 5 and 15 minutes, then every 15 minutes. Another worker that takes the run over starts with an empty run folder and continues from the stored stage results.
 
-Stopping the worker (SIGINT/SIGTERM) releases its running attempts, and a start after a crash releases the attempts the crashed worker left, so neither costs a step an attempt.
+Stopping the worker (SIGINT/SIGTERM) releases its running attempts, and a start after a crash first delivers what the outbox holds, then releases the other attempts the crashed worker left, so neither costs a step an attempt.
 
 Local data, cleaned at start and then daily: attempt directories 14 days after their last change; a run folder 7 days after its run finished (asked from the server with `POST /run-statuses`), or, for a run the server does not report, 30 days after its last change.
 

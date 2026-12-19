@@ -1,17 +1,18 @@
 // One claimed attempt from lease to its end (W7, W8, O4, NG4): record the lease locally, heartbeat every 15 s
 // (cancel_requested → stop and complete CANCELLED; a 409 such as LEASE_LOST, also after the user released the
 // run → abandon silently; no successful heartbeat for the lease minus two intervals → stop and abandon, R-20), run the STEP job, then either send one `complete` within 4 MiB or, when this worker
-// cannot do the run or is shutting down, release it (not counted; the run returns to the pool). A complete the server rejects with 400/409 is replaced by FAILED/INVALID_OUTPUT
-// carrying the server's reason (protocol.md §8).
-import { ApiError, completionBytes, isHeartbeatRefused, isLeaseLost, MAX_COMPLETION_BYTES, TransportError } from "../services/ginkgo-client/api.ts";
+// cannot do the run or is shutting down, release it (not counted; the run returns to the pool). Delivery
+// (delivery.ts) goes through the outbox and retries while the heartbeat keeps the lease alive (R-4).
+import { isHeartbeatRefused, isLeaseLost } from "../services/ginkgo-client/api.ts";
 import type { Claim, Completion } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired, Superseded } from "../domain/failure.ts";
-import { redactSecrets } from "../lib/redact.ts";
-import { retryTransient } from "../lib/retry.ts";
 import { recordLease, releaseLease } from "../services/leases.ts";
 import type { Logger } from "../lib/log.ts";
 import type { ServerApi, Timings, WorkerContext } from "./context.ts";
+import { sendComplete, sendRelease, type AttemptEnd, type Sender } from "./delivery.ts";
 import { runStepJob } from "./stepJob.ts";
+
+export type { AttemptEnd } from "./delivery.ts";
 
 /** The worker is stopping (SIGINT/SIGTERM): stop the provider and release the run, so the step loses no attempt. */
 export class ShutdownRequested extends Error {
@@ -33,11 +34,10 @@ export type JobResult = Omit<Completion, "workflow_version">;
 /** How an attempt ends: one `complete`, a release of the run (NG4), or nothing because the lease is gone. */
 export type Settlement = { kind: "complete"; result: JobResult } | { kind: "release"; reason: string } | { kind: "abandon" };
 
-/** What the pull loop learns: the run was released, so another worker should get the chance to take it. */
-export type AttemptEnd = "completed" | "released" | "abandoned";
-
 export interface Heartbeat {
   stop(): void;
+  /** When the lease would lapse as far as the worker knows: the last successful heartbeat's send plus the lease length. */
+  leaseDeadline(): number;
 }
 
 /**
@@ -59,11 +59,13 @@ export function startHeartbeat(
     controller.abort(new LeaseLost());
   };
   let fenceTimer = setTimeout(onFence, fence);
+  let lastOkSentAt = Date.now();
   const beat = async (): Promise<void> => {
     // The server extends the lease when it receives the heartbeat, not before it was sent: count from the send.
     const sentAt = Date.now();
     try {
       const result = await ctx.api.heartbeat(attemptId);
+      lastOkSentAt = Math.max(lastOkSentAt, sentAt);
       clearTimeout(fenceTimer);
       fenceTimer = setTimeout(onFence, Math.max(0, sentAt + fence - Date.now()));
       if (result.cancel_requested) controller.abort(new CancelRequested());
@@ -81,6 +83,7 @@ export function startHeartbeat(
       clearInterval(timer);
       clearTimeout(fenceTimer);
     },
+    leaseDeadline: () => lastOkSentAt + ctx.timings.leaseMs,
   };
 }
 
@@ -107,110 +110,6 @@ export function settlementForError(error: unknown, signal: AbortSignal): Settlem
     };
   const message = reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason);
   return { kind: "complete", result: { outcome: "FAILED", failure: { cause: "HARNESS", detail: `worker error: ${message}`.slice(0, 4_000) }, result_md: "" } };
-}
-
-function oversize(result: Completion): Completion {
-  const bytes = completionBytes(result);
-  return {
-    outcome: "FAILED",
-    failure: {
-      cause: "INVALID_OUTPUT",
-      detail: `the result is ${bytes} bytes, over the 4 MiB limit of complete; keep result.md short (aim under 64 KiB) and point to files, commits or links for large output`,
-    },
-    ...(result.usage ? { usage: result.usage } : {}),
-    workflow_version: result.workflow_version,
-    result_md: "",
-  };
-}
-
-/** What sending a completion or release needs: usable at startup too, before the pull loop has a full context. */
-export interface Sender {
-  api: Pick<ServerApi, "complete" | "release">;
-  timings: Timings;
-  log: Logger;
-}
-
-/** The attempt a release names. */
-export interface ReleaseTarget {
-  attemptId: string;
-  runId: string;
-  workflowVersion: string;
-}
-
-async function send(ctx: Sender, attemptId: string, body: Completion): Promise<void> {
-  await retryTransient(
-    () => ctx.api.complete(attemptId, body),
-    (e) => e instanceof TransportError,
-    { delaysMs: ctx.timings.retryDelaysMs },
-  );
-}
-
-/** The completion with common token patterns redacted from its failure detail, which the server keeps (R-20). */
-function redacted(completion: Completion): Completion {
-  if (!completion.failure) return completion;
-  return { ...completion, failure: { ...completion.failure, detail: redactSecrets(completion.failure.detail) } };
-}
-
-/** Send `complete`; a 400/409/413 rejection becomes FAILED/INVALID_OUTPUT with the server's reason. */
-export async function sendComplete(ctx: Sender, attemptId: string, completion: Completion): Promise<void> {
-  const body = redacted(completionBytes(completion) > MAX_COMPLETION_BYTES ? oversize(completion) : completion);
-  try {
-    await send(ctx, attemptId, body);
-    ctx.log.info("attempt.completed", { attempt_id: attemptId, outcome: body.outcome, cause: body.failure?.cause });
-  } catch (error) {
-    if (isLeaseLost(error)) {
-      ctx.log.warn("attempt.lease_lost", { attempt_id: attemptId });
-      return;
-    }
-    if (!(error instanceof ApiError) || body.failure?.cause === "INVALID_OUTPUT") {
-      ctx.log.error("attempt.complete_failed", { attempt_id: attemptId, error });
-      return;
-    }
-    ctx.log.warn("attempt.complete_rejected", { attempt_id: attemptId, error });
-    const fallback: Completion = {
-      outcome: "FAILED",
-      failure: { cause: "INVALID_OUTPUT", detail: redactSecrets(`the server rejected the result: ${error.message}`).slice(0, 4_000) },
-      ...(body.usage ? { usage: body.usage } : {}),
-      workflow_version: body.workflow_version,
-      result_md: "",
-    };
-    await send(ctx, attemptId, fallback).catch((second: unknown) => ctx.log.error("attempt.complete_failed", { attempt_id: attemptId, error: second }));
-  }
-}
-
-/**
- * NG4: give the run back to the pool. Should the release call itself fail (refused, or the server unreachable after
- * retries) other than with a lost lease, the attempt is completed FAILED/HARNESS with the same reason, so it does
- * not sit RUNNING until its lease expires.
- */
-export async function sendRelease(ctx: Sender, target: ReleaseTarget, unredactedReason: string): Promise<AttemptEnd> {
-  const { attemptId, runId } = target;
-  // The reason often carries provider errors (stderr); the server keeps it (R-20).
-  const reason = redactSecrets(unredactedReason);
-  try {
-    await retryTransient(
-      () => ctx.api.release(attemptId, { reason }),
-      (e) => e instanceof TransportError,
-      { delaysMs: ctx.timings.retryDelaysMs },
-    );
-    ctx.log.warn("run.released", { attempt_id: attemptId, run_id: runId, reason });
-    return "released";
-  } catch (error) {
-    if (isLeaseLost(error)) {
-      ctx.log.warn("attempt.lease_lost", { attempt_id: attemptId });
-      return "abandoned";
-    }
-    ctx.log.error("run.release_failed", { attempt_id: attemptId, run_id: runId, error });
-    const why = error instanceof Error ? error.message : String(error);
-    const detail = `the run could not be released (${why}): ${reason}`.slice(0, 4_000);
-    await sendComplete(ctx, attemptId, {
-      outcome: "FAILED",
-      failure: { cause: "HARNESS", detail },
-      workflow_version: target.workflowVersion,
-      result_md: "",
-    });
-    return "completed";
-  }
 }
 
 /**
@@ -247,22 +146,24 @@ export async function runAttempt(ctx: WorkerContext, claim: Claim, shutdown: Abo
       if (controller.signal.aborted && controller.signal.reason instanceof LeaseLost) settlement = { kind: "abandon" };
     } catch (error) {
       settlement = settlementForError(error, controller.signal);
-    } finally {
-      heartbeat.stop();
     }
-    if (settlement.kind === "release")
-      return await sendRelease(ctx, { attemptId, runId: claim.run.run_id, workflowVersion: claim.run.workflow_version }, settlement.reason);
     if (settlement.kind === "abandon") {
       const superseded = controller.signal.reason instanceof Superseded;
       ctx.log.warn("attempt.abandoned", { attempt_id: attemptId, reason: superseded ? "superseded by a newer claim of the run" : "lease lost" });
       return "abandoned";
     }
-    await sendComplete(ctx, attemptId, { ...settlement.result, workflow_version: claim.run.workflow_version });
+    // R-4: the heartbeat keeps the lease alive while the result is delivered, which retries until the lease would lapse.
+    const sender: Sender = { api: ctx.api, timings: ctx.timings, log: ctx.log, outbox: ctx.paths.outbox };
+    const window = { deadline: () => heartbeat.leaseDeadline() };
+    if (settlement.kind === "release")
+      return await sendRelease(sender, { attemptId, runId: claim.run.run_id, workflowVersion: claim.run.workflow_version }, settlement.reason, window);
+    await sendComplete(sender, attemptId, { ...settlement.result, workflow_version: claim.run.workflow_version }, window);
     return "completed";
   } catch (error) {
     ctx.log.error("attempt.failed", { attempt_id: attemptId, error });
     return "completed";
   } finally {
+    heartbeat.stop();
     shutdown.removeEventListener("abort", onShutdown);
     supersede?.removeEventListener("abort", onSupersede);
     await releaseLease(ctx.paths.leases, attemptId).catch(() => undefined);

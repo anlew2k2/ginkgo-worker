@@ -16,7 +16,7 @@ import { listLeases, releaseLease } from "../services/leases.ts";
 import { probeProviders } from "../services/providers/registry.ts";
 import type { ProviderAdapter } from "../services/providers/types.ts";
 import { reapJournal } from "../services/supervisor/reap.ts";
-import { sendRelease, type Sender } from "./attempt.ts";
+import { deliverOutbox, sendRelease, type Sender } from "./delivery.ts";
 import type { LiveConfig, Timings } from "./context.ts";
 
 export class StartupError extends Error {
@@ -111,17 +111,26 @@ export async function releasePidFile(path: string): Promise<void> {
 export const CRASH_REASON = "the worker restarted after a crash";
 
 /**
- * G8, amended: stop leftover provider groups, and release every attempt a crashed worker still leased (not counted;
- * the run goes back to the pool). FAILED/HARNESS only when the release call fails; a lost lease drops it. Claims are
- * not paused for this: a crash is no sign that this worker cannot run agents.
+ * G8, amended: stop leftover provider groups; deliver what the outbox still holds (R-4: an attempt that finished is
+ * completed with its stored body, never released); then release every other attempt a crashed worker still leased
+ * (not counted; the run goes back to the pool). FAILED/HARNESS only when the server refuses the release; a lost lease
+ * drops it. Claims are not paused for this: a crash is no sign that this worker cannot run agents.
  */
 export async function startupCleanup(paths: Paths, api: Sender["api"], log: Logger, timings: Timings): Promise<void> {
   const reaped = await reapJournal(paths.journal, timings.stopGraceMs);
   for (const group of reaped.groups)
     log.info("startup.provider_group", { attempt_id: group.key, provider: group.label, result: group.result, group_exit: group.groupExit });
+  const sender: Sender = { api, log, timings, outbox: paths.outbox };
+  const outbox = await deliverOutbox(sender);
   for (const lease of await listLeases(paths.leases)) {
+    if (outbox.answered.has(lease.attempt_id)) {
+      await releaseLease(paths.leases, lease.attempt_id);
+      continue;
+    }
+    // Still undelivered: the next start tries again; releasing it would throw the finished result away.
+    if (outbox.pending.has(lease.attempt_id)) continue;
     const target = { attemptId: lease.attempt_id, runId: lease.run_id, workflowVersion: lease.workflow_version };
-    const end = await sendRelease({ api, log, timings }, target, CRASH_REASON);
+    const end = await sendRelease(sender, target, CRASH_REASON);
     log.info("startup.leftover_attempt", { attempt_id: lease.attempt_id, run_id: lease.run_id, end });
     await releaseLease(paths.leases, lease.attempt_id);
   }

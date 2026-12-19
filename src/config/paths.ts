@@ -19,6 +19,8 @@ export interface Paths {
   workflows: string;
   /** Provider cooldowns (quota or usage limit), kept across restarts: `data/cooldowns.json`. */
   cooldowns: string;
+  /** Completions and releases written before they are sent, until the server answers (R-4): `data/outbox/<attempt_id>.json`. */
+  outbox: string;
   /** Restart-only settings of the running worker, compared by `apply`. */
   fingerprint: string;
 }
@@ -45,6 +47,7 @@ export function resolvePaths(env: Record<string, string | undefined> = process.e
     leases: join(data, "leases"),
     workflows: join(data, "workflows"),
     cooldowns: join(data, "cooldowns.json"),
+    outbox: join(data, "outbox"),
     fingerprint: join(data, "worker-fingerprint.json"),
   };
 }

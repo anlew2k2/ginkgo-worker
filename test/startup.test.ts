@@ -9,10 +9,11 @@ import { resolvePaths } from "../src/config/paths.ts";
 import { silentLogger } from "../src/lib/log.ts";
 import { sleep } from "../src/lib/time.ts";
 import { recordLease } from "../src/services/leases.ts";
+import { writeOutbox } from "../src/services/outbox.ts";
 import { writeEntry } from "../src/services/supervisor/journal.ts";
 import { groupAlive, identityOf } from "../src/services/supervisor/processIdentity.ts";
 import { checkHealth, CRASH_REASON, startupCleanup } from "../src/usecases/startup.ts";
-import { ApiError } from "../src/services/ginkgo-client/api.ts";
+import { ApiError, TransportError } from "../src/services/ginkgo-client/api.ts";
 import { decodeSettings, type ProviderName } from "../src/config/settings.ts";
 import { createAdapter } from "../src/services/providers/registry.ts";
 import type { Completion } from "../src/services/ginkgo-client/decode.ts";
@@ -185,6 +186,70 @@ describe("restart cleanup", () => {
     ]);
     expect(await readdir(paths.leases)).toEqual([]);
     expect(await readdir(paths.journal)).toEqual([]);
+  });
+});
+
+describe("outbox at restart (R-4)", () => {
+  it("AC2: delivers a completion a crash left in the outbox, byte for byte, before any leftover lease is released", async () => {
+    const paths = resolvePaths({ GINKGO_HOME: home.dir });
+    // a: finished and written to the outbox, but the worker crashed before the server answered; e: still running.
+    for (const n of ["a", "e"]) await recordLease(paths.leases, lease(n));
+    const body: Completion = {
+      outcome: "DONE",
+      usage: { provider: "claude", model: null, input_tokens: 3, output_tokens: 2, cached_tokens: 0, invocations: 1 },
+      workflow_version: "v1.0.0",
+      result_md: "# Done\n\nThe original result.\n",
+    };
+    await writeOutbox(paths.outbox, { kind: "complete", attempt_id: lease("a").attempt_id, body });
+    // A release that never reached the server is sent again with its own reason.
+    await writeOutbox(paths.outbox, { kind: "release", attempt_id: lease("f").attempt_id, run_id: "r", workflow_version: "v1.0.0", reason: "quota" });
+    const calls: { call: string; id: string; raw: string }[] = [];
+    const api = {
+      release: async (id: string, request: { reason: string }) => {
+        calls.push({ call: "release", id, raw: JSON.stringify(request) });
+        return ack(id);
+      },
+      complete: async (id: string, request: Completion) => {
+        calls.push({ call: "complete", id, raw: JSON.stringify(request) });
+        return ack(id);
+      },
+    };
+    await startupCleanup(paths, api, silentLogger, { ...DEFAULT_TIMINGS, stopGraceMs: 300, retryDelaysMs: [] });
+
+    expect(calls.map((c) => `${c.call}:${c.id}`)).toEqual([
+      `complete:${lease("a").attempt_id}`,
+      `release:${lease("f").attempt_id}`,
+      `release:${lease("e").attempt_id}`,
+    ]);
+    expect(calls[0]?.raw).toBe(JSON.stringify(body));
+    expect(calls[1]?.raw).toBe(JSON.stringify({ reason: "quota" }));
+    expect(calls[2]?.raw).toBe(JSON.stringify({ reason: CRASH_REASON }));
+    expect(await readdir(paths.outbox)).toEqual([]);
+    expect(await readdir(paths.leases)).toEqual([]);
+  });
+
+  it("keeps an undelivered completion and its lease for the next start, and never releases that attempt", async () => {
+    const paths = resolvePaths({ GINKGO_HOME: home.dir });
+    await recordLease(paths.leases, lease("a"));
+    await writeOutbox(paths.outbox, {
+      kind: "complete",
+      attempt_id: lease("a").attempt_id,
+      body: { outcome: "DONE", workflow_version: "v1.0.0", result_md: "x" },
+    });
+    const releases: string[] = [];
+    const api = {
+      release: async (id: string) => {
+        releases.push(id);
+        return ack(id);
+      },
+      complete: async () => {
+        throw new TransportError("down");
+      },
+    };
+    await startupCleanup(paths, api, silentLogger, { ...DEFAULT_TIMINGS, stopGraceMs: 300, retryDelaysMs: [] });
+    expect(releases).toEqual([]);
+    expect(await readdir(paths.outbox)).toEqual([`${lease("a").attempt_id}.json`]);
+    expect(await readdir(paths.leases)).toEqual([`${lease("a").attempt_id}.json`]);
   });
 });
 

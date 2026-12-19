@@ -1,6 +1,6 @@
 // Review regressions for the attempt lifecycle (items 3, 5, 10) and the API 3.0 release and lease-lost paths (NG4).
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,9 +8,9 @@ import { ApiError, TransportError } from "../src/services/ginkgo-client/api.ts";
 import type { Heartbeat as HeartbeatBody } from "../src/services/ginkgo-client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
-import { sendComplete, sendRelease, settlementForError, SHUTDOWN_REASON, ShutdownRequested, startHeartbeat } from "../src/usecases/attempt.ts";
+import { settlementForError, SHUTDOWN_REASON, ShutdownRequested, startHeartbeat } from "../src/usecases/attempt.ts";
+import { sendComplete, sendRelease, type Sender } from "../src/usecases/delivery.ts";
 import type { Completion } from "../src/services/ginkgo-client/decode.ts";
-import type { WorkerContext } from "../src/usecases/context.ts";
 import { sleep } from "../src/lib/time.ts";
 import { DEFAULT_TIMINGS } from "../src/usecases/context.ts";
 import { readResult } from "../src/usecases/stepJob.ts";
@@ -144,20 +144,28 @@ function ctxWith(release: () => Promise<unknown>) {
     },
     timings: { ...DEFAULT_TIMINGS, retryDelaysMs: [1] },
     log: silentLogger,
-  } as unknown as WorkerContext;
+    outbox: join(dir, "outbox"),
+  } as unknown as Sender;
   return { ctx, completes };
 }
 
 describe("sending a release", () => {
-  const target = { attemptId: "a1", runId: "r1", workflowVersion: "v1.0.0" };
-  it("falls back to FAILED/HARNESS only when the release call itself fails", async () => {
-    for (const error of [new ApiError(400, "INVALID_REQUEST", "bad reason"), new TransportError("down")]) {
-      const { ctx, completes } = ctxWith(async () => {
-        throw error;
-      });
-      expect(await sendRelease(ctx, target, SHUTDOWN_REASON)).toBe("completed");
-      expect(completes).toMatchObject([{ outcome: "FAILED", failure: { cause: "HARNESS", detail: expect.stringContaining(SHUTDOWN_REASON) } }]);
-    }
+  const target = { attemptId: "0193f000-0000-7000-8000-0000000000a0", runId: "r1", workflowVersion: "v1.0.0" };
+  it("falls back to FAILED/HARNESS only when the server refuses the release", async () => {
+    const { ctx, completes } = ctxWith(async () => {
+      throw new ApiError(400, "INVALID_REQUEST", "bad reason");
+    });
+    expect(await sendRelease(ctx, target, SHUTDOWN_REASON)).toBe("completed");
+    expect(completes).toMatchObject([{ outcome: "FAILED", failure: { cause: "HARNESS", detail: expect.stringContaining(SHUTDOWN_REASON) } }]);
+  });
+
+  it("keeps a release the server never received in the outbox for the next start, instead of failing the attempt (R-4)", async () => {
+    const { ctx, completes } = ctxWith(async () => {
+      throw new TransportError("down");
+    });
+    expect(await sendRelease(ctx, { ...target, attemptId: "0193f000-0000-7000-8000-0000000000a1" }, SHUTDOWN_REASON)).toBe("released");
+    expect(completes).toEqual([]);
+    expect(await readdir(join(dir, "outbox"))).toEqual(["0193f000-0000-7000-8000-0000000000a1.json"]);
   });
 
   it("is released when the server accepts it, and abandoned on a lost lease", async () => {
@@ -208,9 +216,13 @@ describe("fencing and secret hygiene (R-20)", () => {
       reasons.push(body.reason);
       return {};
     });
-    await sendRelease(ctx, { attemptId: "a1", runId: "r1", workflowVersion: "v1.0.0" }, "claude (unavailable): stderr: token gk_w_abcdef123456 refused");
+    await sendRelease(
+      ctx,
+      { attemptId: "0193f000-0000-7000-8000-0000000000a2", runId: "r1", workflowVersion: "v1.0.0" },
+      "claude (unavailable): stderr: token gk_w_abcdef123456 refused",
+    );
     expect(reasons).toEqual(["claude (unavailable): stderr: token gk_w_[REDACTED] refused"]);
-    await sendComplete(ctx, "a1", {
+    await sendComplete(ctx, "0193f000-0000-7000-8000-0000000000a2", {
       outcome: "FAILED",
       failure: { cause: "PROVIDER", detail: "push failed: ghp_abcdefghijklmnopqrstuvwxyz0123456789" },
       workflow_version: "v1.0.0",

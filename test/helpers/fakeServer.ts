@@ -26,10 +26,14 @@ function error(res: ServerResponse, status: number, code: ErrorCode, message: st
   send(res, status, { error: { code, message } });
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readText(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-  const text = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const text = await readText(req);
   return text === "" ? undefined : JSON.parse(text);
 }
 
@@ -41,6 +45,11 @@ function as<T>(value: unknown): T {
 
 export class FakeServer {
   readonly requests: RecordedRequest[] = [];
+  /** Every `complete` request body as received, byte for byte. */
+  readonly completeBodies: { attempt: string; raw: string }[] = [];
+  /** R-4 tests: the first `complete` starts an outage of this many ms, in which every API call answers 503. */
+  completeOutageMs = 0;
+  private downUntil = 0;
   private server: Server | null = null;
   url = "";
 
@@ -86,6 +95,7 @@ export class FakeServer {
       authorization: req.headers.authorization,
       workerVersion: typeof req.headers["x-worker-version"] === "string" ? req.headers["x-worker-version"] : undefined,
     });
+    if (Date.now() < this.downUntil) return error(res, 503, "INTERNAL", "the server is down");
     if (path === "/api/v1/meta") return send(res, 200, { api_version: "3.4", server_commit: "fake", workflows_url: `${this.url}/workflows` } satisfies Meta);
     if (req.headers.authorization !== `Bearer ${this.token}`) return error(res, 401, "UNAUTHORIZED", "bad token");
     const engine = this.engine();
@@ -103,7 +113,15 @@ export class FakeServer {
       return content === null ? error(res, 404, "NOT_FOUND", "input") : send(res, 200, content, "text/markdown");
     }
     if (!engine.attempts.has(attemptId) && action !== "complete") return error(res, 409, "LEASE_LOST", "lease lost");
-    const payload = await readBody(req);
+    const raw = await readText(req);
+    const payload: unknown = raw === "" ? undefined : JSON.parse(raw);
+    if (action === "complete") {
+      this.completeBodies.push({ attempt: attemptId, raw });
+      if (this.completeOutageMs > 0 && this.downUntil === 0) {
+        this.downUntil = Date.now() + this.completeOutageMs;
+        return error(res, 503, "INTERNAL", "the server is down");
+      }
+    }
     if (action === "heartbeat")
       return send(res, 200, {
         lease_expires_at: new Date(Date.now() + 300_000).toISOString(),
