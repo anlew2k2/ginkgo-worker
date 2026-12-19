@@ -63,4 +63,11 @@ describe("outbox release entries with keep_hold (API 3.5, R-6)", () => {
     );
     expect(await listOutbox(dir, silentLogger)).toEqual([]);
   });
+
+  it("removes temp files a crash left from an interrupted write, at start", async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, `${ID}.json.123.abc.tmp`), "{half");
+    expect(await listOutbox(dir, silentLogger)).toEqual([]);
+    expect(await readdir(dir)).toEqual([]);
+  });
 });

@@ -5,16 +5,45 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { errnoCode } from "./decode.ts";
 
-/** Write `text` atomically (temp file in the same folder, then rename), creating parent folders. */
-export async function writeAtomic(path: string, text: string | Uint8Array, mode = 0o600): Promise<void> {
+/** Suffix of the temporary files writeAtomic renames into place; one left behind is an interrupted write. */
+export const TEMP_SUFFIX = ".tmp";
+
+/**
+ * Write `text` atomically (temp file in the same folder, then rename), creating parent folders. With `durable`, the
+ * temp file is flushed to disk before the rename and the folder after it, so a crash right after the call returns
+ * cannot leave an empty or missing file (the outbox relies on that).
+ */
+export async function writeAtomic(path: string, text: string | Uint8Array, mode = 0o600, options: { durable?: boolean } = {}): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const temp = `${path}.${process.pid}.${randomUUID()}${TEMP_SUFFIX}`;
   try {
-    await writeFile(temp, text, { mode, flag: "wx" });
+    if (options.durable) {
+      const handle = await open(temp, "wx", mode);
+      try {
+        await handle.writeFile(text);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+    } else {
+      await writeFile(temp, text, { mode, flag: "wx" });
+    }
     await rename(temp, path);
+    if (options.durable) await syncFolder(dirname(path));
   } catch (error) {
     await rm(temp, { force: true });
     throw new Error(`could not write ${path}`, { cause: error });
+  }
+}
+
+/** Flush a folder's entries (a rename) to disk; a platform that cannot open folders for that is left as it is. */
+async function syncFolder(path: string): Promise<void> {
+  const handle = await open(path, constants.O_RDONLY).catch(() => null);
+  if (handle === null) return;
+  try {
+    await handle.sync().catch(() => undefined);
+  } finally {
+    await handle.close();
   }
 }
 

@@ -7,7 +7,7 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Completion } from "./ginkgo-client/decode.ts";
 import { errnoCode, isRecord } from "../lib/decode.ts";
-import { readIfExists, writeAtomic } from "../lib/files.ts";
+import { readIfExists, TEMP_SUFFIX, writeAtomic } from "../lib/files.ts";
 import type { Logger } from "../lib/log.ts";
 
 export type OutboxEntry =
@@ -66,7 +66,7 @@ type NewEntry = { kind: "complete"; attempt_id: string; body: Completion } | Omi
 /** Write (or replace) the attempt's entry before its body is sent. */
 export async function writeOutbox(dir: string, entry: NewEntry): Promise<void> {
   const written: OutboxEntry = { ...entry, written_at: new Date().toISOString() };
-  await writeAtomic(entryPath(dir, entry.attempt_id), `${JSON.stringify(written)}\n`, 0o600);
+  await writeAtomic(entryPath(dir, entry.attempt_id), `${JSON.stringify(written)}\n`, 0o600, { durable: true });
 }
 
 /** Remove the attempt's entry once the server gave a final answer. */
@@ -79,8 +79,21 @@ export async function inOutbox(dir: string, attemptId: string): Promise<boolean>
   return (await readIfExists(entryPath(dir, attemptId)).catch(() => null)) !== null;
 }
 
-/** The entries left in the outbox; one that cannot be decoded cannot be sent either, so it is removed with a log line. */
+/**
+ * Temp files of writes a crash interrupted. Only at start (listOutbox runs before any attempt), so no write in
+ * progress loses its temp file.
+ */
+async function removeOrphanedTemps(dir: string, log: Logger): Promise<void> {
+  const names = await readdir(dir).catch(() => []);
+  for (const name of names.filter((n) => n.endsWith(TEMP_SUFFIX))) {
+    log.info("outbox.orphan_removed", { file: name });
+    await rm(join(dir, name), { force: true });
+  }
+}
+
+/** The entries left in the outbox (call it at start); one that cannot be decoded cannot be sent either, so it is removed with a log line. */
 export async function listOutbox(dir: string, log: Logger): Promise<OutboxEntry[]> {
+  await removeOrphanedTemps(dir, log);
   let names: string[];
   try {
     names = await readdir(dir);
