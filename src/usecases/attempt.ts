@@ -1,11 +1,12 @@
 // One claimed attempt from lease to its end (W7, W8, O4, NG4): record the lease locally, heartbeat every 15 s
 // (cancel_requested → stop and complete CANCELLED; a 409 such as LEASE_LOST, also after the user released the
-// run → abandon silently), run the STEP job, then either send one `complete` within 4 MiB or, when this worker
+// run → abandon silently; no successful heartbeat for the lease minus two intervals → stop and abandon, R-20), run the STEP job, then either send one `complete` within 4 MiB or, when this worker
 // cannot do the run or is shutting down, release it (not counted; the run returns to the pool). A complete the server rejects with 400/409 is replaced by FAILED/INVALID_OUTPUT
 // carrying the server's reason (protocol.md §8).
 import { ApiError, completionBytes, isHeartbeatRefused, isLeaseLost, MAX_COMPLETION_BYTES, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Claim, Completion } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired, Superseded } from "../domain/failure.ts";
+import { redactSecrets } from "../lib/redact.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { recordLease, releaseLease } from "../services/leases.ts";
 import type { Logger } from "../lib/log.ts";
@@ -39,16 +40,32 @@ export interface Heartbeat {
   stop(): void;
 }
 
+/**
+ * How long heartbeats may fail before the provider is stopped (R-20): two heartbeat intervals short of the lease, so
+ * a stale agent is stopped before the server could hand the step to another worker (I4). At least one interval.
+ */
+export function fenceMs(timings: Pick<Timings, "leaseMs" | "heartbeatMs">): number {
+  return Math.max(timings.leaseMs - 2 * timings.heartbeatMs, timings.heartbeatMs);
+}
+
 export function startHeartbeat(
   ctx: { api: Pick<ServerApi, "heartbeat">; timings: Timings; log: Logger },
   attemptId: string,
   controller: AbortController,
 ): Heartbeat {
-  let lastOk = Date.now();
+  const fence = fenceMs(ctx.timings);
+  const onFence = () => {
+    ctx.log.warn("heartbeat.fenced", { attempt_id: attemptId, reason: `no heartbeat succeeded for ${fence} ms; stopping before the lease can lapse` });
+    controller.abort(new LeaseLost());
+  };
+  let fenceTimer = setTimeout(onFence, fence);
   const beat = async (): Promise<void> => {
+    // The server extends the lease when it receives the heartbeat, not before it was sent: count from the send.
+    const sentAt = Date.now();
     try {
       const result = await ctx.api.heartbeat(attemptId);
-      lastOk = Date.now();
+      clearTimeout(fenceTimer);
+      fenceTimer = setTimeout(onFence, Math.max(0, sentAt + fence - Date.now()));
       if (result.cancel_requested) controller.abort(new CancelRequested());
     } catch (error) {
       if (isHeartbeatRefused(error)) {
@@ -56,11 +73,15 @@ export function startHeartbeat(
         return;
       }
       ctx.log.warn("heartbeat.failed", { attempt_id: attemptId, error });
-      if (Date.now() - lastOk >= ctx.timings.leaseMs) controller.abort(new LeaseLost({ cause: error }));
     }
   };
   const timer = setInterval(() => void beat(), ctx.timings.heartbeatMs);
-  return { stop: () => clearInterval(timer) };
+  return {
+    stop: () => {
+      clearInterval(timer);
+      clearTimeout(fenceTimer);
+    },
+  };
 }
 
 export const SHUTDOWN_REASON = "the worker is shutting down";
@@ -124,9 +145,15 @@ async function send(ctx: Sender, attemptId: string, body: Completion): Promise<v
   );
 }
 
+/** The completion with common token patterns redacted from its failure detail, which the server keeps (R-20). */
+function redacted(completion: Completion): Completion {
+  if (!completion.failure) return completion;
+  return { ...completion, failure: { ...completion.failure, detail: redactSecrets(completion.failure.detail) } };
+}
+
 /** Send `complete`; a 400/409/413 rejection becomes FAILED/INVALID_OUTPUT with the server's reason. */
 export async function sendComplete(ctx: Sender, attemptId: string, completion: Completion): Promise<void> {
-  const body = completionBytes(completion) > MAX_COMPLETION_BYTES ? oversize(completion) : completion;
+  const body = redacted(completionBytes(completion) > MAX_COMPLETION_BYTES ? oversize(completion) : completion);
   try {
     await send(ctx, attemptId, body);
     ctx.log.info("attempt.completed", { attempt_id: attemptId, outcome: body.outcome, cause: body.failure?.cause });
@@ -142,7 +169,7 @@ export async function sendComplete(ctx: Sender, attemptId: string, completion: C
     ctx.log.warn("attempt.complete_rejected", { attempt_id: attemptId, error });
     const fallback: Completion = {
       outcome: "FAILED",
-      failure: { cause: "INVALID_OUTPUT", detail: `the server rejected the result: ${error.message}`.slice(0, 4_000) },
+      failure: { cause: "INVALID_OUTPUT", detail: redactSecrets(`the server rejected the result: ${error.message}`).slice(0, 4_000) },
       ...(body.usage ? { usage: body.usage } : {}),
       workflow_version: body.workflow_version,
       result_md: "",
@@ -156,8 +183,10 @@ export async function sendComplete(ctx: Sender, attemptId: string, completion: C
  * retries) other than with a lost lease, the attempt is completed FAILED/HARNESS with the same reason, so it does
  * not sit RUNNING until its lease expires.
  */
-export async function sendRelease(ctx: Sender, target: ReleaseTarget, reason: string): Promise<AttemptEnd> {
+export async function sendRelease(ctx: Sender, target: ReleaseTarget, unredactedReason: string): Promise<AttemptEnd> {
   const { attemptId, runId } = target;
+  // The reason often carries provider errors (stderr); the server keeps it (R-20).
+  const reason = redactSecrets(unredactedReason);
   try {
     await retryTransient(
       () => ctx.api.release(attemptId, { reason }),

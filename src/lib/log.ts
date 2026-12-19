@@ -1,4 +1,6 @@
-// Minimal structured logger: one JSON line per event on stderr. Callers never pass tokens or prompts.
+// Minimal structured logger: one JSON line per event on stderr. Callers never pass tokens or prompts; common token
+// patterns in the line (provider stderr inside an error, for example) are redacted anyway (R-20).
+import { redactSecrets } from "./redact.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -22,7 +24,7 @@ export function createLogger(minimum: LogLevel = "info", write: (line: string) =
     if (ORDER[level] < ORDER[minimum]) return;
     const body: Record<string, unknown> = { time: new Date().toISOString(), level, event };
     for (const [key, value] of Object.entries(fields)) body[key] = describe(value);
-    write(`${JSON.stringify(body)}\n`);
+    write(`${redactSecrets(JSON.stringify(body))}\n`);
   };
   return {
     debug: (event, fields) => emit("debug", event, fields),

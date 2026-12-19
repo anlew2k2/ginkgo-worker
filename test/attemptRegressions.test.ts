@@ -8,7 +8,7 @@ import { ApiError, TransportError } from "../src/services/ginkgo-client/api.ts";
 import type { Heartbeat as HeartbeatBody } from "../src/services/ginkgo-client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired } from "../src/domain/failure.ts";
 import { silentLogger } from "../src/lib/log.ts";
-import { sendRelease, settlementForError, SHUTDOWN_REASON, ShutdownRequested, startHeartbeat } from "../src/usecases/attempt.ts";
+import { sendComplete, sendRelease, settlementForError, SHUTDOWN_REASON, ShutdownRequested, startHeartbeat } from "../src/usecases/attempt.ts";
 import type { Completion } from "../src/services/ginkgo-client/decode.ts";
 import type { WorkerContext } from "../src/usecases/context.ts";
 import { sleep } from "../src/lib/time.ts";
@@ -169,5 +169,53 @@ describe("sending a release", () => {
     });
     expect(await sendRelease(lost.ctx, target, SHUTDOWN_REASON)).toBe("abandoned");
     expect(lost.completes).toEqual([]);
+  });
+});
+
+describe("fencing and secret hygiene (R-20)", () => {
+  it("AC1: with failing heartbeats, stops the provider at lease minus two heartbeat intervals, before the lease could lapse", async () => {
+    const controller = new AbortController();
+    const timings = { ...DEFAULT_TIMINGS, heartbeatMs: 50, leaseMs: 600 };
+    const started = Date.now();
+    let beats = 0;
+    const hb = startHeartbeat(
+      {
+        api: {
+          heartbeat: async () => {
+            // The first beat succeeds; every later one fails as if the server were unreachable.
+            if (++beats === 1) return { lease_expires_at: "x", cancel_requested: false };
+            throw new TransportError("down");
+          },
+        },
+        timings,
+        log: silentLogger,
+      },
+      "a1",
+      controller,
+    );
+    const abortedAt = await new Promise<number>((resolve) => controller.signal.addEventListener("abort", () => resolve(Date.now()), { once: true }));
+    hb.stop();
+    expect(controller.signal.reason).toBeInstanceOf(LeaseLost);
+    // Last success was sent at ~50 ms: stop at ~50 + 600 - 2 × 50 = 550 ms, well before the lease (~650 ms).
+    expect(abortedAt - started).toBeGreaterThanOrEqual(500);
+    expect(abortedAt - started).toBeLessThan(50 + timings.leaseMs - timings.heartbeatMs);
+  });
+
+  it("AC2: redacts tokens in failure details and release reasons sent to the server", async () => {
+    const reasons: string[] = [];
+    const { ctx, completes } = ctxWith(async (...args: unknown[]) => {
+      const body = args[1] as { reason: string };
+      reasons.push(body.reason);
+      return {};
+    });
+    await sendRelease(ctx, { attemptId: "a1", runId: "r1", workflowVersion: "v1.0.0" }, "claude (unavailable): stderr: token gk_w_abcdef123456 refused");
+    expect(reasons).toEqual(["claude (unavailable): stderr: token gk_w_[REDACTED] refused"]);
+    await sendComplete(ctx, "a1", {
+      outcome: "FAILED",
+      failure: { cause: "PROVIDER", detail: "push failed: ghp_abcdefghijklmnopqrstuvwxyz0123456789" },
+      workflow_version: "v1.0.0",
+      result_md: "",
+    });
+    expect(completes[0]?.failure?.detail).toBe("push failed: ghp_[REDACTED]");
   });
 });

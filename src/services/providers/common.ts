@@ -1,6 +1,7 @@
 // Shared adapter helpers: the short instruction, the provider environment, version probes and envelopes.
 import { execFile } from "node:child_process";
 import { isRecord } from "../../lib/decode.ts";
+import { redactSecrets } from "../../lib/redact.ts";
 import type { Capture } from "../supervisor/supervisor.ts";
 import type { LaunchInput, ProviderOutcome, UsageReport } from "./types.ts";
 
@@ -96,12 +97,13 @@ export function isUnavailableText(text: string): boolean {
 }
 
 /**
- * A failed session with a short detail (the reason and the end of stderr). It is "unavailable" when the CLI could
- * not be started at all or its messages say it cannot run here (see isUnavailableText), otherwise an ordinary "error".
+ * A failed session with a short detail (the reason and the end of stderr, with common token patterns redacted: it
+ * goes to the server and the log, R-20). It is "unavailable" when the CLI could not be started at all or its messages
+ * say it cannot run here (see isUnavailableText), otherwise an ordinary "error".
  */
 export function failure(reason: string, capture: Capture, usage: UsageReport | null, extra = ""): ProviderOutcome {
   const stderr = capture.stderr.trim().slice(-600);
-  const detail = [reason, extra, stderr ? `stderr: ${stderr}` : ""].filter(Boolean).join("; ").slice(0, 2_000);
+  const detail = redactSecrets([reason, extra, stderr ? `stderr: ${stderr}` : ""].filter(Boolean).join("; ")).slice(0, 2_000);
   const unavailable = capture.spawnError !== null || isUnavailableText(`${reason}\n${extra}\n${capture.stderr.slice(-4_000)}`);
   return { kind: unavailable ? "unavailable" : "error", detail, usage };
 }

@@ -61,4 +61,15 @@ describe("failure()", () => {
   it("keeps a workspace network error an ordinary error", () => {
     expect(failure("exited with 1", capture("FAIL ./internal/x: getaddrinfo ENOTFOUND postgres"), null)).toMatchObject({ kind: "error" });
   });
+
+  it("redacts tokens in the stderr tail it sends to the server (R-20)", () => {
+    const stderr = "fatal: could not push with ghp_abcdefghijklmnopqrstuvwxyz0123456789\nAuthorization: Bearer abcdefgh12345678\nkey AKIAIOSFODNN7EXAMPLE";
+    const outcome = failure("exited with 128", capture(stderr), null, "used sk-ant-api03-secretsecret");
+    expect(outcome.kind).toBe("error");
+    const detail = outcome.kind === "ok" ? "" : outcome.detail;
+    expect(detail).toContain("ghp_[REDACTED]");
+    expect(detail).toContain("Bearer [REDACTED]");
+    expect(detail).toContain("sk-ant-[REDACTED]");
+    expect(detail).not.toMatch(/abcdefghijklmnopqrstuvwxyz0123456789|abcdefgh12345678|AKIAIOSFODNN7EXAMPLE|secretsecret/);
+  });
 });
