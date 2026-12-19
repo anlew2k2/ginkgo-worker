@@ -41,6 +41,17 @@ describe("settings", () => {
     expect(() => decodeSettings({ ...valid, worker: { ...valid.worker, env_unset: "GH_TOKEN" } })).toThrow("worker.env_unset");
   });
 
+  it("takes worker.models as provider → model, empty by default", () => {
+    expect(decodeSettings(valid).worker.models).toEqual({});
+    expect(decodeSettings({ ...valid, worker: { ...valid.worker, models: { cursor: "auto", claude: "claude-sonnet-5-5" } } }).worker.models).toEqual({
+      cursor: "auto",
+      claude: "claude-sonnet-5-5",
+    });
+    expect(() => decodeSettings({ ...valid, worker: { ...valid.worker, models: { gpt: "x" } } })).toThrow("worker.models");
+    expect(() => decodeSettings({ ...valid, worker: { ...valid.worker, models: { cursor: "--force" } } })).toThrow("worker.models.cursor");
+    expect(() => decodeSettings({ ...valid, worker: { ...valid.worker, models: ["auto"] } })).toThrow("worker.models");
+  });
+
   it.each([
     ["an unknown key", { ...valid, worker: { ...valid.worker, notify_command: "x" } }, "worker.notify_command"],
     ["no providers", { ...valid, worker: { ...valid.worker, providers: [] } }, "at least one provider"],

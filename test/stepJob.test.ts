@@ -66,7 +66,7 @@ function shell(name: string, script: string, env: Record<string, string> = {}): 
 function context(providers: ProviderAdapter[]): WorkerContext {
   const settings = {
     server: { url: server.url },
-    worker: { token: TOKEN, name: "t", workspaces: [], max_agents: 1, providers: [], mode: "personal", env_unset: [] },
+    worker: { token: TOKEN, name: "t", workspaces: [], max_agents: 1, providers: [], mode: "personal", env_unset: [], models: {} },
   };
   return {
     api: new WorkerApi({ baseUrl: server.url, token: TOKEN, workerVersion: "0.1.0-test" }),

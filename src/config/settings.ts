@@ -30,6 +30,8 @@ export interface Settings {
      * override the GitHub CLI account the agent should use. Empty by default.
      */
     env_unset: string[];
+    /** Model passed to each named provider (`--model`); a provider not listed uses its own default. Empty by default. */
+    models: Partial<Record<ProviderName, string>>;
   };
 }
 
@@ -50,7 +52,7 @@ export function decodeSettings(value: unknown): Settings {
   onlyKeys(server, "server", ["url"]);
   const worker = asRecord(root.worker, "worker");
   if ("concurrencies" in worker) throw new DecodeError("worker.concurrencies", "is no longer supported; use worker.max_agents (NG8)");
-  onlyKeys(worker, "worker", ["token", "name", "workspaces", "max_agents", "providers", "mode", "env_unset"]);
+  onlyKeys(worker, "worker", ["token", "name", "workspaces", "max_agents", "providers", "mode", "env_unset", "models"]);
   const url = asString(server.url, "server.url", { pattern: /^https?:\/\/[^\s/]+(\/\S*)?$/ }).replace(/\/+$/, "");
   const providers = asArray(worker.providers, "worker.providers").map((p, i) => asOneOf(p, `worker.providers[${i}]`, PROVIDER_NAMES));
   if (providers.length === 0) throw new DecodeError("worker.providers", "must list at least one provider");
@@ -69,8 +71,20 @@ export function decodeSettings(value: unknown): Settings {
       env_unset: (worker.env_unset === undefined ? [] : asArray(worker.env_unset, "worker.env_unset")).map((name, i) =>
         asString(name, `worker.env_unset[${i}]`, { pattern: /^[A-Za-z_][A-Za-z0-9_]*$/ }),
       ),
+      models: decodeModels(worker.models),
     },
   };
+}
+
+function decodeModels(value: unknown): Partial<Record<ProviderName, string>> {
+  if (value === undefined) return {};
+  const map = asRecord(value, "worker.models");
+  const models: Partial<Record<ProviderName, string>> = {};
+  for (const [key, model] of Object.entries(map)) {
+    const provider = asOneOf(key, `worker.models key ${JSON.stringify(key)}`, PROVIDER_NAMES);
+    models[provider] = asString(model, `worker.models.${provider}`, { min: 1, max: 128, pattern: /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/ });
+  }
+  return models;
 }
 
 export function yamlPosition(error: unknown): string {

@@ -51,6 +51,17 @@ describe("provider adapters", () => {
     expect(createClaudeAdapter(env).parse(capture({ stdout: JSON.stringify({ is_error: false, session_id: "--x y" }) }))).toMatchObject({ sessionId: null });
   });
 
+  it("pass worker.models as --model, before codex's resume subcommand, and nothing when unset", () => {
+    const withModel: LaunchInput = { ...input, model: "auto", resumeSessionId: "s-1" };
+    for (const adapter of [createClaudeAdapter(env), createCursorAdapter(env), createAntigravityAdapter(env), createCodexAdapter(env)]) {
+      const args = adapter.launch(withModel).args;
+      expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 2)).toEqual(["--model", "auto"]);
+      expect(adapter.launch(input).args).not.toContain("--model");
+    }
+    const codexArgs = createCodexAdapter(env).launch(withModel).args;
+    expect(codexArgs.indexOf("--model")).toBeLessThan(codexArgs.indexOf("resume"));
+  });
+
   it("claude: literal argv, cwd at the workdir, scrubbed env, usage from the envelope", () => {
     const claude = createClaudeAdapter(env);
     const spec = claude.launch(input);

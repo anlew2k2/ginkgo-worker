@@ -235,6 +235,7 @@ export async function runStepJob(ctx: WorkerContext, claim: Claim, handle: Attem
           inputs_dir: dirs.inputs,
         },
       },
+      models: live.settings.worker.models,
       resultPath: dirs.result,
       deadline,
       signal: handle.signal,

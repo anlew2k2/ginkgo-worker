@@ -77,6 +77,7 @@ describe("settings template sync", () => {
         providers: ["antigravity"],
         mode: "personal",
         env_unset: [],
+        models: {},
       },
     });
 
@@ -124,6 +125,7 @@ describe("settings template sync", () => {
         providers: ["claude"],
         mode: "personal",
         env_unset: [],
+        models: {},
       },
     });
   });

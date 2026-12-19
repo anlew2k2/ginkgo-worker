@@ -29,6 +29,7 @@ export function createCursorAdapter(env: Record<string, string | undefined> = pr
     launch(input: LaunchInput) {
       const args = ["-p", instruction(input.promptPath), "--output-format", "json", "--force", "--trust", "--workspace", input.workdir];
       for (const dir of input.readableDirs) args.push("--add-dir", dir);
+      if (input.model !== undefined) args.push("--model", input.model);
       if (input.resumeSessionId !== undefined) args.push("--resume", input.resumeSessionId);
       return { executable, args, cwd: input.workdir, env: providerEnv(env, input) };
     },

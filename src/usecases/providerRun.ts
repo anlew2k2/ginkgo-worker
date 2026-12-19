@@ -19,6 +19,8 @@ export interface ProviderRunInput {
   attemptId: string;
   providers: readonly ProviderAdapter[];
   launch: LaunchInput;
+  /** `worker.models`: the model each provider is launched with, when set. */
+  models?: Readonly<Partial<Record<string, string>>>;
   resultPath: string;
   deadline: number;
   signal: AbortSignal;
@@ -72,8 +74,14 @@ async function runOne(
     throw new AttemptFailure("TIMEOUT", `step_timeout_minutes elapsed${errors.length ? ` after provider errors: ${errors.join("; ")}` : ""}`, {
       usage: spent.usage,
     });
-  const spec = provider.launch(launch);
-  ctx.log.info("provider.start", { attempt_id: input.attemptId, provider: provider.name, ...(launch.resumeSessionId ? { resumed: true } : {}) });
+  const model = input.models?.[provider.name];
+  const spec = provider.launch(model === undefined ? launch : { ...launch, model });
+  ctx.log.info("provider.start", {
+    attempt_id: input.attemptId,
+    provider: provider.name,
+    ...(model === undefined ? {} : { model }),
+    ...(launch.resumeSessionId ? { resumed: true } : {}),
+  });
   const capture = await runSupervised(
     { key: input.attemptId, label: provider.name, executable: spec.executable, args: spec.args, cwd: spec.cwd, env: spec.env, timeoutMs: remaining },
     {

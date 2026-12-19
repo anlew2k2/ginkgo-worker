@@ -15,6 +15,8 @@ export interface LaunchInput {
   resumeSessionId?: string;
   /** Variables removed from the provider's environment (`worker.env_unset`). */
   envUnset?: readonly string[];
+  /** Model for this provider (`worker.models`); the provider's default when absent. */
+  model?: string;
   /** Fixture provider only: what the scripted agent needs to know about the step. */
   fixture?: FixtureStepInfo;
 }

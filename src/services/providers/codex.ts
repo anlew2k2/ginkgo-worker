@@ -55,6 +55,7 @@ export function createCodexAdapter(env: Record<string, string | undefined> = pro
     launch(input: LaunchInput) {
       const args = ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--cd", input.workdir];
       for (const dir of input.readableDirs) args.push("--add-dir", dir);
+      if (input.model !== undefined) args.push("--model", input.model);
       if (input.resumeSessionId !== undefined) args.push("resume", input.resumeSessionId);
       args.push(instruction(input.promptPath));
       return { executable, args, cwd: input.workdir, env: providerEnv(env, input) };
