@@ -92,12 +92,19 @@ function emptyCapture(spawnError: string, startedAt: number): Capture {
 export async function runSupervised(spec: SupervisedSpec, options: SupervisorOptions): Promise<Capture> {
   const startedAt = Date.now();
   if (options.signal?.aborted) return { ...emptyCapture("aborted before start", startedAt), stopped: "aborted" };
-  const child = spawn("/bin/sh", ["-c", GATE, spec.executable, ...spec.args], {
-    cwd: spec.cwd,
-    env: spec.env,
-    detached: true,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  let child: ChildProcess;
+  try {
+    child = spawn("/bin/sh", ["-c", GATE, spec.executable, ...spec.args], {
+      cwd: spec.cwd,
+      env: spec.env,
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  } catch (error) {
+    // Node throws some spawn errors synchronously (EPERM, for example) instead of emitting them: nothing ran, so
+    // this is a spawn failure like an asynchronous one, never a worker error.
+    return emptyCapture(`spawn failed: ${error instanceof Error ? error.message : String(error)}`, startedAt);
+  }
   const stdout = new Bounded(options.stdoutCap);
   const stderr = new Bounded(options.stderrCap);
   child.stdout?.on("data", (chunk: Buffer) => stdout.add(chunk));
