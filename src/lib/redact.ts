@@ -17,8 +17,8 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\b(xox[abposr]-)[A-Za-z0-9-]{8,}/g, `$1${REDACTED}`],
   // AWS access key ids.
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REDACTED],
-  // HTTP authorization headers and the like.
-  [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${REDACTED}`],
+  // HTTP authorization headers and the like: a token-like value (20+ characters with a digit), not "Bearer token".
+  [/\b(Bearer\s+)(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{20,}/gi, `$1${REDACTED}`],
 ];
 
 /** `text` with common token patterns replaced by `[REDACTED]`. */

@@ -102,7 +102,8 @@ export function isUnavailableText(text: string): boolean {
  * say it cannot run here (see isUnavailableText), otherwise an ordinary "error".
  */
 export function failure(reason: string, capture: Capture, usage: UsageReport | null, extra = ""): ProviderOutcome {
-  const stderr = capture.stderr.trim().slice(-600);
+  // Redact before cutting the tail: a cut could drop a token's prefix (`ghp_`) and leave the rest unrecognised.
+  const stderr = redactSecrets(capture.stderr.trim().slice(-4_000)).slice(-600);
   const detail = redactSecrets([reason, extra, stderr ? `stderr: ${stderr}` : ""].filter(Boolean).join("; ")).slice(0, 2_000);
   const unavailable = capture.spawnError !== null || isUnavailableText(`${reason}\n${extra}\n${capture.stderr.slice(-4_000)}`);
   return { kind: unavailable ? "unavailable" : "error", detail, usage };

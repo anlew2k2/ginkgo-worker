@@ -19,6 +19,12 @@ describe("redactSecrets (R-20)", () => {
     for (const [input, expected] of cases) expect(redactSecrets(input)).toBe(expected);
   });
 
+  it("redacts a Bearer value only when it looks like a token (20+ characters with a digit)", () => {
+    expect(redactSecrets("Authorization: Bearer abcdefghij0123456789")).toBe("Authorization: Bearer [REDACTED]");
+    for (const text of ["missing Bearer token in the request", "Bearer authentication-required-here-ok", "Bearer abc123"])
+      expect(redactSecrets(text)).toBe(text);
+  });
+
   it("leaves ordinary text alone", () => {
     const text = "task-runner failed: exit 1 at risk-assessment-for-the-project; see https://github.com/o/r/pull/12";
     expect(redactSecrets(text)).toBe(text);
@@ -27,7 +33,7 @@ describe("redactSecrets (R-20)", () => {
   it("is applied to every log line, errors and nested fields included", () => {
     const lines: string[] = [];
     const log = createLogger("debug", (line) => lines.push(line));
-    log.warn("provider.failed", { detail: "Bearer abcdefgh12345678", error: new Error("bad", { cause: new Error("xoxb-1234567890-abcdefghij") }) });
+    log.warn("provider.failed", { detail: "Bearer abcdefgh1234567890abcdefgh", error: new Error("bad", { cause: new Error("xoxb-1234567890-abcdefghij") }) });
     expect(lines.join("")).not.toMatch(/abcdefgh12345678|1234567890-abcdefghij/);
     expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ detail: "Bearer [REDACTED]", error: { cause: { message: "xoxb-[REDACTED]" } } });
   });
