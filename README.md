@@ -18,13 +18,21 @@ server:
 worker:
   token: gk_w_...          # issued by the admin
   name: my-laptop
-  workspaces: [~/workspace] # folders the agent may read (it never writes there)
+  workspaces: [~/workspace] # folders the agent may read; it is told not to write there (a prompt rule, not enforced)
   max_agents: 2              # required: agents at once, each on another run (at least 1, no cap elsewhere)
   providers: [claude, codex] # in fallback order
   mode: personal             # personal (default): only your own tasks' runs | share: also other users' runs
 ```
 
 `worker.mode` defaults to `personal`: the worker takes runs of your own tasks only (besides runs it already holds); `share` lets it take other users' runs too. `server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
+
+## Trust model
+
+The worker runs agents as your OS user with the providers' permission prompts turned off, so an agent can read and
+write whatever you can, use your Git, SSH and `gh` credentials, and read `settings.yaml` (the worker token). "Write
+only in the run folder" and the outward-action rules are instructions to the agent, not a sandbox. Keep `mode:
+personal` (the default) unless every user whose tasks this worker may run is someone you trust with those
+credentials; an isolated tier (separate OS user or container, no push credentials) is designed but not built.
 
 ## Upgrade notes
 
