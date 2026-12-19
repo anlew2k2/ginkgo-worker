@@ -24,7 +24,13 @@ worker:
   mode: personal             # personal (default): only your own tasks' runs | share: also other users' runs
 ```
 
-`worker.mode` defaults to `personal`: the worker takes runs of your own tasks only (besides runs it already holds); `share` lets it take other users' runs too. A `settings.yaml` without `mode` (which `start` fills from the template) therefore takes only your own runs since this default changed from `share`. `server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
+`worker.mode` defaults to `personal`: the worker takes runs of your own tasks only (besides runs it already holds); `share` lets it take other users' runs too. `server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
+
+## Upgrade notes
+
+- **`worker.mode` now defaults to `personal`** (it was `share`). A `settings.yaml` without `mode` is filled from the template at `start` and then takes only your own tasks' runs; set `mode: share` to keep taking other users' runs.
+- **Run-folder record.** Run folders now keep `.ginkgo/state.json`, the run's earlier work the folder has seen. A folder from an older worker has none and is trusted; its record starts with the first step that validates after the upgrade. A later step of such a run whose claim names earlier work done before the upgrade that this first claim did not name (for example a synthesis, whose inputs list every step of its stage) sees the folder as out of date once: it gets the "went on on another worker" note and a new session instead of the old one. This happens at most once per run that was in progress at the upgrade.
+- **Artifact checks cost hashing.** Every file a result lists as `` `path` sha256:<hex> `` is hashed when the step ends, and the files its inputs list are hashed before each step (up to 512 MiB per file; larger files are not checked). Results that list many large files add that reading time to each step.
 
 ## How a run goes
 
