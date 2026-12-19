@@ -12,7 +12,7 @@ import type { Logger } from "../lib/log.ts";
 
 export type OutboxEntry =
   | { kind: "complete"; attempt_id: string; body: Completion; written_at: string }
-  | { kind: "release"; attempt_id: string; run_id: string; workflow_version: string; reason: string; written_at: string };
+  | { kind: "release"; attempt_id: string; run_id: string; workflow_version: string; reason: string; keep_hold?: true; written_at: string };
 
 const SAFE = /^[0-9a-fA-F-]{36}$/;
 const OUTCOMES: readonly unknown[] = ["DONE", "NO_OP", "NEEDS_HUMAN", "FAILED", "CANCELLED"];
@@ -57,7 +57,8 @@ function decode(value: unknown): OutboxEntry | null {
   if (value.kind !== "release") return null;
   const { run_id, workflow_version, reason } = value;
   if (typeof run_id !== "string" || typeof workflow_version !== "string" || typeof reason !== "string" || reason.length === 0) return null;
-  return { kind: "release", attempt_id, run_id, workflow_version, reason, written_at };
+  if (value.keep_hold !== undefined && value.keep_hold !== true) return null;
+  return { kind: "release", attempt_id, run_id, workflow_version, reason, ...(value.keep_hold === true ? { keep_hold: true as const } : {}), written_at };
 }
 
 type NewEntry = { kind: "complete"; attempt_id: string; body: Completion } | Omit<Extract<OutboxEntry, { kind: "release" }>, "written_at">;

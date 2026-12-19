@@ -132,7 +132,7 @@ describe("stop requests win over the errors they cause (review 10)", () => {
   });
 });
 
-function ctxWith(release: () => Promise<unknown>) {
+function ctxWith(release: (id: string, body: unknown) => Promise<unknown>) {
   const completes: Completion[] = [];
   const ctx = {
     api: {
@@ -150,7 +150,7 @@ function ctxWith(release: () => Promise<unknown>) {
 }
 
 describe("sending a release", () => {
-  const target = { attemptId: "0193f000-0000-7000-8000-0000000000a0", runId: "r1", workflowVersion: "v1.0.0" };
+  const target = { attemptId: "0193f000-0000-7000-8000-0000000000a0", runId: "r1", workflowVersion: "v1.0.0", keepHold: false };
   it("falls back to FAILED/HARNESS only when the server refuses the release", async () => {
     const { ctx, completes } = ctxWith(async () => {
       throw new ApiError(400, "INVALID_REQUEST", "bad reason");
@@ -177,6 +177,17 @@ describe("sending a release", () => {
     });
     expect(await sendRelease(lost.ctx, target, SHUTDOWN_REASON)).toBe("abandoned");
     expect(lost.completes).toEqual([]);
+  });
+
+  it("sends keep_hold only when the run folder holds work (R-6), and the 3.4 body otherwise", async () => {
+    const bodies: unknown[] = [];
+    const { ctx } = ctxWith(async (_id: string, body: unknown) => {
+      bodies.push(body);
+      return {};
+    });
+    await sendRelease(ctx, { ...target, keepHold: true }, SHUTDOWN_REASON);
+    await sendRelease(ctx, { ...target, attemptId: "0193f000-0000-7000-8000-0000000000a2" }, SHUTDOWN_REASON);
+    expect(bodies).toEqual([{ reason: SHUTDOWN_REASON, keep_hold: true }, { reason: SHUTDOWN_REASON }]);
   });
 });
 
@@ -218,7 +229,7 @@ describe("fencing and secret hygiene (R-20)", () => {
     });
     await sendRelease(
       ctx,
-      { attemptId: "0193f000-0000-7000-8000-0000000000a2", runId: "r1", workflowVersion: "v1.0.0" },
+      { attemptId: "0193f000-0000-7000-8000-0000000000a2", runId: "r1", workflowVersion: "v1.0.0", keepHold: false },
       "claude (unavailable): stderr: token gk_w_abcdef123456 refused",
     );
     expect(reasons).toEqual(["claude (unavailable): stderr: token gk_w_[REDACTED] refused"]);

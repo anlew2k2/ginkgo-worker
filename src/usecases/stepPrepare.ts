@@ -93,7 +93,7 @@ export async function writeInputs(
 
 /** NG5: the run folder, created at the run's first step on this worker and kept for the whole run. */
 export async function prepareRunFolder(ctx: WorkerContext, claim: Claim): Promise<RunFolder> {
-  return locally("creating the run folder", () => openRunFolder(ctx.paths.runs, claim.run.run_id));
+  return locally("creating the run folder", () => openRunFolder(ctx.paths.runs, claim.run.run_id, claim.run.resumed_from_run_id ?? null));
 }
 
 /**

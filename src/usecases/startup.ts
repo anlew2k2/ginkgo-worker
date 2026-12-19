@@ -2,6 +2,7 @@
 // with the same major API version), then cleanup of what a previous worker process left (provider groups in
 // the journal, attempts still leased), and SIGHUP reloads of the reloadable keys. Retention (retention.ts) runs
 // right after. Run folders survive a restart: a run continues in them.
+import { hasLocalWork } from "../services/runFolder.ts";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { WorkerApi } from "../services/ginkgo-client/api.ts";
@@ -129,7 +130,8 @@ export async function startupCleanup(paths: Paths, api: Sender["api"], log: Logg
     }
     // Still undelivered: the next start tries again; releasing it would throw the finished result away.
     if (outbox.pending.has(lease.attempt_id)) continue;
-    const target = { attemptId: lease.attempt_id, runId: lease.run_id, workflowVersion: lease.workflow_version };
+    const keepHold = await hasLocalWork(paths.runs, lease.run_id).catch(() => false);
+    const target = { attemptId: lease.attempt_id, runId: lease.run_id, workflowVersion: lease.workflow_version, keepHold };
     const end = await sendRelease(sender, target, CRASH_REASON);
     log.info("startup.leftover_attempt", { attempt_id: lease.attempt_id, run_id: lease.run_id, end });
     await releaseLease(paths.leases, lease.attempt_id);

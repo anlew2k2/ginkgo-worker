@@ -35,6 +35,8 @@ export interface ReleaseTarget {
   attemptId: string;
   runId: string;
   workflowVersion: string;
+  /** R-6 (API 3.5): keep the run held by this worker, because its run folder here holds the run's work. */
+  keepHold: boolean;
 }
 
 /** How a delivery ended: the server answered for good, or the body stays in the outbox for the next start. */
@@ -149,10 +151,11 @@ export async function sendRelease(ctx: Sender, target: ReleaseTarget, unredacted
   const { attemptId, runId } = target;
   // The reason often carries provider errors (stderr); the server keeps it (R-20).
   const reason = redactSecrets(unredactedReason);
-  const entry = { kind: "release" as const, attempt_id: attemptId, run_id: runId, workflow_version: target.workflowVersion, reason };
+  const keepHold = target.keepHold ? { keep_hold: true as const } : {};
+  const entry = { kind: "release" as const, attempt_id: attemptId, run_id: runId, workflow_version: target.workflowVersion, reason, ...keepHold };
   await keep(ctx, attemptId, () => writeOutbox(ctx.outbox, entry));
   try {
-    await retrying(ctx, () => ctx.api.release(attemptId, { reason }), window);
+    await retrying(ctx, () => ctx.api.release(attemptId, { reason, ...keepHold }), window);
     await settle(ctx, attemptId);
     ctx.log.warn("run.released", { attempt_id: attemptId, run_id: runId, reason });
     return "released";
@@ -193,7 +196,7 @@ export async function deliverOutbox(ctx: Sender): Promise<{ answered: Set<string
       (end === "answered" ? answered : pending).add(entry.attempt_id);
       continue;
     }
-    const target = { attemptId: entry.attempt_id, runId: entry.run_id, workflowVersion: entry.workflow_version };
+    const target = { attemptId: entry.attempt_id, runId: entry.run_id, workflowVersion: entry.workflow_version, keepHold: entry.keep_hold === true };
     await sendRelease(ctx, target, entry.reason);
     // A release that is still undelivered left its entry in the outbox.
     ((await inOutbox(ctx.outbox, entry.attempt_id)) ? pending : answered).add(entry.attempt_id);

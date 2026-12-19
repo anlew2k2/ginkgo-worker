@@ -47,3 +47,20 @@ describe("outbox (R-4)", () => {
     expect(isCompletion({ ...base, usage: { provider: "c", model: null, input_tokens: "1" } })).toBe(false);
   });
 });
+
+describe("outbox release entries with keep_hold (API 3.5, R-6)", () => {
+  it("keeps keep_hold so a replay sends the same body", async () => {
+    await writeOutbox(dir, { kind: "release", attempt_id: ID, run_id: "r", workflow_version: "v1", reason: "shutting down", keep_hold: true });
+    const [entry] = await listOutbox(dir, silentLogger);
+    expect(entry).toMatchObject({ kind: "release", keep_hold: true, reason: "shutting down" });
+  });
+
+  it("drops an entry whose keep_hold is not true", async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, `${ID}.json`),
+      JSON.stringify({ kind: "release", attempt_id: ID, run_id: "r", workflow_version: "v1", reason: "x", keep_hold: "yes", written_at: "t" }),
+    );
+    expect(await listOutbox(dir, silentLogger)).toEqual([]);
+  });
+});

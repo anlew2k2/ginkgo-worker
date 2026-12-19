@@ -54,6 +54,11 @@ function decodeClaimRun(value: unknown): ClaimRun {
     workflow_slug: asString(r.workflow_slug, "claim.run.workflow_slug", { pattern: SLUG }),
     workflow_version: asString(r.workflow_version, "claim.run.workflow_version", { pattern: VERSION }),
     workflow_hash: asString(r.workflow_hash, "claim.run.workflow_hash", { pattern: HASH }),
+    // API 3.5: the run this run resumed; its folder, when this worker still has it, becomes this run's folder.
+    resumed_from_run_id:
+      r.resumed_from_run_id === undefined || r.resumed_from_run_id === null
+        ? null
+        : asString(r.resumed_from_run_id, "claim.run.resumed_from_run_id", { min: 1 }),
   };
 }
 

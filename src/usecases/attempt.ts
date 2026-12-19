@@ -3,6 +3,7 @@
 // run → abandon silently; no successful heartbeat for the lease minus two intervals → stop and abandon, R-20), run the STEP job, then either send one `complete` within 4 MiB or, when this worker
 // cannot do the run or is shutting down, release it (not counted; the run returns to the pool). Delivery
 // (delivery.ts) goes through the outbox and retries while the heartbeat keeps the lease alive (R-4).
+import { hasLocalWork } from "../services/runFolder.ts";
 import { isHeartbeatRefused, isLeaseLost } from "../services/ginkgo-client/api.ts";
 import type { Claim, Completion } from "../services/ginkgo-client/decode.ts";
 import { AttemptFailure, CancelRequested, LeaseLost, ReleaseRequired, Superseded } from "../domain/failure.ts";
@@ -155,8 +156,11 @@ export async function runAttempt(ctx: WorkerContext, claim: Claim, shutdown: Abo
     // R-4: the heartbeat keeps the lease alive while the result is delivered, which retries until the lease would lapse.
     const sender: Sender = { api: ctx.api, timings: ctx.timings, log: ctx.log, outbox: ctx.paths.outbox };
     const window = { deadline: () => heartbeat.leaseDeadline() };
-    if (settlement.kind === "release")
-      return await sendRelease(sender, { attemptId, runId: claim.run.run_id, workflowVersion: claim.run.workflow_version }, settlement.reason, window);
+    if (settlement.kind === "release") {
+      const keepHold = await hasLocalWork(ctx.paths.runs, claim.run.run_id).catch(() => false);
+      const target = { attemptId, runId: claim.run.run_id, workflowVersion: claim.run.workflow_version, keepHold };
+      return await sendRelease(sender, target, settlement.reason, window);
+    }
     await sendComplete(sender, attemptId, { ...settlement.result, workflow_version: claim.run.workflow_version }, window);
     return "completed";
   } catch (error) {
