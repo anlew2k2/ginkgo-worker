@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeEngine } from "./helpers/fakeEngine.ts";
 import { FakeServer } from "./helpers/fakeServer.ts";
 import { tempHome, writeSettings, type TempHome } from "./helpers/home.ts";
-import { fixtureTask, runUntilFinished, sampleWorkflow, STAGES, TIMINGS } from "./helpers/loopHarness.ts";
+import { sleep } from "../src/lib/time.ts";
+import { fixtureTask, runUntilFinished, sampleWorkflow, STAGES, startWorker, TIMINGS } from "./helpers/loopHarness.ts";
 
 const TOKEN = "gk_w_outbox-test-token";
 const OUTAGE_MS = 1_500;
@@ -62,5 +63,33 @@ describe("completion outbox (R-4)", () => {
     expect(new Set(sent).size).toBe(1);
     expect(JSON.parse(sent[0] ?? "{}")).toEqual(first?.body);
     expect(await readdir(outbox)).toEqual([]);
+  });
+
+  it("B1: gives up on a body the server keeps failing once the lease known at delivery start ends, though heartbeats succeed", async () => {
+    engine = new FakeEngine(STAGES, fixtureTask("steps: {}"), await sampleWorkflow());
+    server.completeAlwaysFails = true;
+    const leaseMs = 800;
+    const worker = startWorker(home, { timings: { leaseMs, heartbeatMs: 50 } });
+    const completes = () => server.requests.filter((r) => r.path.endsWith("/complete"));
+    const heartbeats = () => server.requests.filter((r) => r.path.endsWith("/heartbeat"));
+    const deadline = Date.now() + 10_000;
+    while (completes().length === 0 && Date.now() < deadline) await sleep(10);
+    const firstTry = Date.now();
+    // Wait until the heartbeat has stopped: no beat for well over its interval.
+    let lastCount = -1;
+    while (Date.now() < deadline) {
+      await sleep(300);
+      const count = heartbeats().length;
+      if (count === lastCount) break;
+      lastCount = count;
+    }
+    const gaveUpWithin = Date.now() - firstTry;
+    const triesThen = completes().length;
+    await sleep(300);
+    expect(completes().length).toBe(triesThen);
+    expect(gaveUpWithin).toBeLessThan(leaseMs + 1_500);
+    const attempt = server.completeBodies[0]?.attempt ?? "";
+    expect(await readdir(join(home.dir, "data", "outbox"))).toEqual([`${attempt}.json`]);
+    expect(await worker.stop()).toBe(0);
   });
 });

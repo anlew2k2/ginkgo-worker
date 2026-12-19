@@ -1,9 +1,11 @@
 // Delivering an attempt's end to the server: one `complete`, or a `release` of the run (NG4). Each body goes to the
 // outbox (R-4) before it is sent and leaves it on the server's final answer: an acknowledgement, a lost lease
 // (LEASE_LOST, ATTEMPT_CLOSED) or another refusal. While the attempt's heartbeat keeps its lease alive, delivery
-// retries transient failures until the lease would lapse (last successful heartbeat + lease length); without a lease
-// window (at startup) it retries over `retryDelaysMs`. A body still undelivered stays in the outbox and is sent again,
-// byte for byte, at the next start (`deliverOutbox`), before leftover leases are released.
+// retries transient failures until a deadline fixed when delivery starts (the lease's end as known then); without a
+// lease window (at startup, or once shutdown is requested) it retries over `retryDelaysMs`. A body still undelivered
+// stays in the outbox and is sent again, byte for byte, at the next start (`deliverOutbox`), before leftover leases are
+// released. After giving up, the attempt ends and its heartbeat stops, so the server can expire the lease; the replay
+// at the next start then gets the stored reply (it was applied after all) or LEASE_LOST, and the entry goes.
 import { ApiError, completionBytes, isLeaseLost, MAX_COMPLETION_BYTES, TransportError } from "../services/ginkgo-client/api.ts";
 import type { Completion } from "../services/ginkgo-client/decode.ts";
 import { redactSecrets } from "../lib/redact.ts";
@@ -25,9 +27,15 @@ export interface Sender {
   outbox: string;
 }
 
-/** While the attempt's heartbeat runs: the time its lease would lapse, as far as the worker knows. */
+/** While the attempt's heartbeat runs: when delivery gives up, and the shutdown signal that cuts it short. */
 export interface LeaseWindow {
-  deadline: () => number;
+  /**
+   * Fixed when delivery starts (B1): a heartbeat that keeps succeeding must not move it, or a server that answers 5xx
+   * to one body would hold the slot and the lease for ever.
+   */
+  deadline: number;
+  /** Once aborted (shutdown), delivery falls back to the bounded retries and leaves the rest to the outbox. */
+  stop?: AbortSignal;
 }
 
 /** The attempt a release names. */
@@ -52,9 +60,11 @@ async function retrying<T>(ctx: Sender, work: () => Promise<T>, window?: LeaseWi
     try {
       return await work();
     } catch (error) {
-      const remaining = window.deadline() - Date.now();
-      if (!transient(error) || remaining <= 0) throw error;
-      await sleep(Math.min(withJitter(delays[Math.min(attempt, delays.length - 1)] ?? 30_000), remaining));
+      if (!transient(error)) throw error;
+      if (window.stop?.aborted) return retryTransient(work, transient, { delaysMs: delays });
+      const remaining = window.deadline - Date.now();
+      if (remaining <= 0) throw error;
+      await sleep(Math.min(withJitter(delays[Math.min(attempt, delays.length - 1)] ?? 30_000), remaining), window.stop);
     }
   }
 }

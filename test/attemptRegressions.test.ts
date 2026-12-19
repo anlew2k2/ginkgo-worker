@@ -242,3 +242,25 @@ describe("fencing and secret hygiene (R-20)", () => {
     expect(completes[0]?.failure?.detail).toBe("push failed: ghp_[REDACTED]");
   });
 });
+
+describe("delivery at shutdown (S1)", () => {
+  it("retries only over the bounded delays once shutdown is requested, and leaves the rest to the outbox", async () => {
+    const attemptId = "0193f000-0000-7000-8000-0000000000a3";
+    let tries = 0;
+    const { ctx } = ctxWith(async () => {
+      tries++;
+      throw new TransportError("down");
+    });
+    const shutdown = new AbortController();
+    setTimeout(() => shutdown.abort(), 100);
+    const started = Date.now();
+    const end = await sendRelease(ctx, { attemptId, runId: "r1", workflowVersion: "v1.0.0", keepHold: false }, SHUTDOWN_REASON, {
+      deadline: Date.now() + 60_000,
+      stop: shutdown.signal,
+    });
+    expect(end).toBe("released");
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(tries).toBeGreaterThan(1);
+    expect(await readdir(join(dir, "outbox"))).toEqual([`${attemptId}.json`]);
+  });
+});

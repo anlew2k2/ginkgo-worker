@@ -153,9 +153,12 @@ export async function runAttempt(ctx: WorkerContext, claim: Claim, shutdown: Abo
       ctx.log.warn("attempt.abandoned", { attempt_id: attemptId, reason: superseded ? "superseded by a newer claim of the run" : "lease lost" });
       return "abandoned";
     }
-    // R-4: the heartbeat keeps the lease alive while the result is delivered, which retries until the lease would lapse.
+    // R-4: the heartbeat keeps the lease alive while the result is delivered. Delivery retries until the lease's end as
+    // known now (fixed, B1), and only over the bounded retries once shutdown is requested (S1); whatever is left
+    // undelivered stays in the outbox, the heartbeat stops below, and the next start sends it again.
     const sender: Sender = { api: ctx.api, timings: ctx.timings, log: ctx.log, outbox: ctx.paths.outbox };
-    const window = { deadline: () => heartbeat.leaseDeadline() };
+    const deadline = Math.min(heartbeat.leaseDeadline(), Date.now() + ctx.timings.leaseMs);
+    const window = shutdown.aborted ? undefined : { deadline, stop: shutdown };
     if (settlement.kind === "release") {
       const keepHold = await hasLocalWork(ctx.paths.runs, claim.run.run_id).catch(() => false);
       const target = { attemptId, runId: claim.run.run_id, workflowVersion: claim.run.workflow_version, keepHold };

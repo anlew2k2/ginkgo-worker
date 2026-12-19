@@ -49,6 +49,8 @@ export class FakeServer {
   readonly completeBodies: { attempt: string; raw: string }[] = [];
   /** R-4 tests: the first `complete` starts an outage of this many ms, in which every API call answers 503. */
   completeOutageMs = 0;
+  /** B1 tests: every `complete` answers 503 while the rest of the server works. */
+  completeAlwaysFails = false;
   private downUntil = 0;
   private server: Server | null = null;
   url = "";
@@ -117,6 +119,7 @@ export class FakeServer {
     const payload: unknown = raw === "" ? undefined : JSON.parse(raw);
     if (action === "complete") {
       this.completeBodies.push({ attempt: attemptId, raw });
+      if (this.completeAlwaysFails) return error(res, 503, "INTERNAL", "this body always fails");
       if (this.completeOutageMs > 0 && this.downUntil === 0) {
         this.downUntil = Date.now() + this.completeOutageMs;
         return error(res, 503, "INTERNAL", "the server is down");
