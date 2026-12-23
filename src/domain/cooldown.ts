@@ -3,8 +3,14 @@
 // one-minute health check — which only probes `<cli> --version` — and a worker whose providers were all over quota
 // claimed and released each of its six runs about every 70 seconds for almost two hours (90 attempts per run).
 
-/** Wait when the provider names no reset time. */
+/** Wait when the provider names no reset time, the first time. */
 export const DEFAULT_COOLDOWN_MS = 15 * 60_000;
+/**
+ * Longest wait without a named reset. Each further unavailable answer after a cooldown ended, with no success in
+ * between, doubles the wait up to this (15, 30, 60, 120 min): Cursor's "out of usage" names no reset and lasts until
+ * the plan renews, and a 15-minute retry cost every attempt a failed launch (36 times in two days).
+ */
+export const MAX_BACKOFF_MS = 2 * 60 * 60_000;
 /** A parsed reset further away than this is treated as a misread. */
 const MAX_COOLDOWN_MS = 24 * 60 * 60_000;
 /** Margin after a named reset, since providers round it. */
@@ -46,14 +52,31 @@ export function parseResetTime(detail: string, now: Date): Date | null {
 
 export class Cooldowns {
   readonly #until = new Map<string, number>();
+  /** Cooldowns without a named reset since the provider last succeeded, for the backoff. */
+  readonly #strikes = new Map<string, number>();
 
-  /** Keep `provider` out of use until the reset its message names (plus a margin), or the default wait. */
+  /**
+   * Keep `provider` out of use until the reset its message names (plus a margin), or a backoff wait. An answer while
+   * the provider is already cooling (another attempt launched it at the same time) does not add to the backoff.
+   */
   mark(provider: string, detail: string, nowMs: number = Date.now()): number {
     const reset = parseResetTime(detail, new Date(nowMs));
-    const wait = reset === null ? DEFAULT_COOLDOWN_MS : reset.getTime() - nowMs + MARGIN_MS;
+    const wait = reset === null ? this.#backoff(provider, nowMs) : reset.getTime() - nowMs + MARGIN_MS;
     const until = nowMs + Math.min(Math.max(wait, MARGIN_MS), MAX_COOLDOWN_MS);
     this.#until.set(provider, Math.max(until, this.#until.get(provider) ?? 0));
     return until;
+  }
+
+  #backoff(provider: string, nowMs: number): number {
+    const strikes = this.#strikes.get(provider) ?? 0;
+    const counted = this.until(provider, nowMs) === null ? strikes + 1 : Math.max(strikes, 1);
+    this.#strikes.set(provider, counted);
+    return Math.min(DEFAULT_COOLDOWN_MS * 2 ** (counted - 1), MAX_BACKOFF_MS);
+  }
+
+  /** The provider ran: the next unavailable answer starts the backoff again from the default wait. */
+  succeeded(provider: string): void {
+    this.#strikes.delete(provider);
   }
 
   /** When `provider` may run again; null when it may run now. */

@@ -24,6 +24,8 @@ export interface Timings {
   stopGraceMs: number;
   /** Output kept per stream of a provider process. */
   captureBytes: number;
+  /** How often settings.yaml is checked for changes, which reload it like SIGHUP (W6). */
+  settingsCheckMs: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -35,6 +37,7 @@ export const DEFAULT_TIMINGS: Timings = {
   retryDelaysMs: [2_000, 5_000, 15_000, 30_000],
   stopGraceMs: 10_000,
   captureBytes: 4 * 1024 * 1024,
+  settingsCheckMs: 30_000,
 };
 
 /** Live state the worker can reload on SIGHUP (W6). */

@@ -22,9 +22,11 @@ worker:
   max_agents: 2              # required: agents at once, each on another run (at least 1, no cap elsewhere)
   providers: [claude, codex] # in fallback order
   mode: personal             # personal (default): only your own tasks' runs | share: also other users' runs
+  env_unset: [GH_TOKEN]      # optional: variables removed from the agents' environment
+  models: { cursor: auto }   # optional: model per provider (--model); unlisted providers use their default
 ```
 
-`worker.mode` defaults to `personal`: the worker takes runs of your own tasks only (besides runs it already holds); `share` lets it take other users' runs too. `server.url` and `worker.token` need a restart; the other keys reload with `apply`. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
+`worker.mode` defaults to `personal`: the worker takes runs of your own tasks only (besides runs it already holds); `share` lets it take other users' runs too. `server.url` and `worker.token` need a restart; the other keys reload with `apply`, and also on their own: the worker checks `settings.yaml` every 30 s and reloads it like SIGHUP when it changed (`settings.reloaded` with `trigger: file`; a change to a restart key is refused and logged as `settings.reload_refused`). `worker.env_unset` removes variables from every agent's environment; list `GH_TOKEN` when the shell that starts the worker exports a token for another GitHub account, which would otherwise override the `gh` keyring account the agent should push with. `worker.concurrencies` is refused; use `worker.max_agents`. On `start`, if `settings.yaml` is missing it is created from `templates/settings.yaml` (mode `0600`), and any missing fields are filled in without overriding existing values.
 
 ## Trust model
 
@@ -35,6 +37,11 @@ personal` (the default) unless every user whose tasks this worker may run is som
 credentials; an isolated tier (separate OS user or container, no push credentials) is designed but not built.
 
 ## Upgrade notes
+
+- **`settings.yaml` reloads when it changes.** An edit takes effect within 30 s without `apply`. An edit that is not valid yet (saved half-way) is refused and logged; the running settings stay until the next valid save.
+- **Cooldowns back off.** A provider that answers unavailable without naming a reset time now waits 15, 30, 60, then 120 minutes on each further answer after its cooldown ended, until it succeeds once (it was always 15 minutes). A cooldown that names its reset is unchanged.
+- **`worker.models`** is new and optional: a model per provider, passed as `--model` (for example `cursor: auto` when Cursor's premium usage is exhausted but Auto still runs). The attempt's `provider.start` log names it. Not added to existing files; remove it before rolling back.
+- **`worker.env_unset`** is new and optional; it is not added to existing files. A worker older than this version refuses a `settings.yaml` that has it, so remove the key before rolling back.
 
 - **`worker.mode` now defaults to `personal`** (it was `share`). A `settings.yaml` without `mode` is filled from the template at `start` and then takes only your own tasks' runs; set `mode: share` to keep taking other users' runs.
 - **Run-folder record.** Run folders now keep `.ginkgo/state.json`, the run's earlier work the folder has seen. A folder from an older worker has none and is trusted; its record starts with the first step that validates after the upgrade. A later step of such a run whose claim names earlier work done before the upgrade that this first claim did not name (for example a synthesis, whose inputs list every step of its stage) sees the folder as out of date once: it gets the "went on on another worker" note and a new session instead of the old one. This happens at most once per run that was in progress at the upgrade.

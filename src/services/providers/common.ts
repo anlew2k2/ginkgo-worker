@@ -14,10 +14,14 @@ function isWithheld(key: string): boolean {
   return key.startsWith("GINKGO_") || /^PG[A-Z]/.test(key) || key.startsWith("POSTGRES_") || key === "DATABASE_URL" || key.endsWith("_DATABASE_URL");
 }
 
-/** The worker environment without Ginkgo control and database variables, with TMPDIR at the scratch dir. */
+/**
+ * The worker environment without Ginkgo control and database variables and without the owner's `worker.env_unset`
+ * names, with TMPDIR at the scratch dir.
+ */
 export function providerEnv(base: Record<string, string | undefined>, input: LaunchInput): Record<string, string> {
+  const unset = new Set(input.envUnset ?? []);
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) if (value !== undefined && !isWithheld(key)) env[key] = value;
+  for (const [key, value] of Object.entries(base)) if (value !== undefined && !isWithheld(key) && !unset.has(key)) env[key] = value;
   env.TMPDIR = input.scratchDir;
   return env;
 }

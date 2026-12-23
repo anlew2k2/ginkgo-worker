@@ -38,6 +38,7 @@ export const TIMINGS: Timings = {
   idleBackoffMs: [20, 50, 100],
   releaseRecheckMs: [50],
   retentionEveryMs: 3_600_000,
+  settingsCheckMs: 3_600_000,
   retryDelaysMs: [20, 50],
   stopGraceMs: 500,
   captureBytes: 256 * 1024,

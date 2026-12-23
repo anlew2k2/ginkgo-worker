@@ -76,6 +76,8 @@ describe("settings template sync", () => {
         max_agents: 2,
         providers: ["antigravity"],
         mode: "personal",
+        env_unset: [],
+        models: {},
       },
     });
 
@@ -122,6 +124,8 @@ describe("settings template sync", () => {
         max_agents: 2,
         providers: ["claude"],
         mode: "personal",
+        env_unset: [],
+        models: {},
       },
     });
   });

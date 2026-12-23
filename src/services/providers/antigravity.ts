@@ -22,6 +22,7 @@ export function createAntigravityAdapter(env: Record<string, string | undefined>
     launch(input: LaunchInput) {
       const args = ["-p", instruction(input.promptPath), "--output-format", "json", "--dangerously-skip-permissions"];
       for (const dir of input.readableDirs) args.push("--add-dir", dir);
+      if (input.model !== undefined) args.push("--model", input.model);
       if (input.resumeSessionId !== undefined) args.push("--conversation", input.resumeSessionId);
       return { executable, args, cwd: input.workdir, env: providerEnv(env, input) };
     },

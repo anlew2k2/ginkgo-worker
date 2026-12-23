@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Capture } from "../supervisor/supervisor.ts";
-import { failure, isUnavailableText } from "./common.ts";
+import { failure, isUnavailableText, providerEnv } from "./common.ts";
 
 // The stderr cursor-agent printed when the host woke from sleep before DNS was back (campaign v2.5.0, L1a run 1).
 const REAL_DNS_FAILURE = "Error: [unavailable] getaddrinfo ENOTFOUND api2.cursor.sh";
@@ -79,5 +79,18 @@ describe("failure()", () => {
     const stderr = `ghp_${secret}${"-".repeat(562)}`; // the last 600 characters start two into the token
     const outcome = failure("exited with 1", capture(stderr), null);
     expect(outcome.kind === "ok" ? "" : outcome.detail).not.toContain(secret.slice(0, 20));
+  });
+});
+
+describe("providerEnv", () => {
+  const launch = { promptPath: "/a/prompt.md", attemptDir: "/a", workdir: "/r", scratchDir: "/a/tmp", readableDirs: [] };
+  const base = { PATH: "/bin", GH_TOKEN: "ghp_x", GINKGO_HOME: "/g", DATABASE_URL: "postgres://x", HOME: "/h" };
+
+  it("withholds Ginkgo and database variables and sets TMPDIR", () => {
+    expect(providerEnv(base, launch)).toEqual({ PATH: "/bin", GH_TOKEN: "ghp_x", HOME: "/h", TMPDIR: "/a/tmp" });
+  });
+
+  it("removes the names in worker.env_unset, so `gh` falls back to its keyring account", () => {
+    expect(providerEnv(base, { ...launch, envUnset: ["GH_TOKEN", "NOT_SET"] })).toEqual({ PATH: "/bin", HOME: "/h", TMPDIR: "/a/tmp" });
   });
 });
